@@ -1,0 +1,18 @@
+{
+  "name": "LifeOS — RPG Daily Tracker",
+  "short_name": "LifeOS",
+  "description": "Quản lý hoạt động hằng ngày phong cách RPG Gamification chuẩn iOS PWA.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

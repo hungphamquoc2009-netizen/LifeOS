@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#09090B" />
+  <rect
+    x="16"
+    y="16"
+    width="480"
+    height="480"
+    rx="96"
+    stroke="#27272A"
+    stroke-width="8"
+  />
+  <defs>
+    <linearGradient id="shieldGrad" x1="128" y1="88" x2="384" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="50%" stop-color="#A855F7" />
+      <stop offset="100%" stop-color="#F97316" />
+    </linearGradient>
+    <linearGradient id="boltGrad" x1="256" y1="144" x2="256" y2="368" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAFAFA" />
+      <stop offset="100%" stop-color="#EAB308" />
+    </linearGradient>
+  </defs>
+  <path
+    d="M256 76L104 136V248C104 344.8 168.8 428.8 256 452C343.2 428.8 408 344.8 408 248V136L256 76Z"
+    fill="#18181B"
+    stroke="url(#shieldGrad)"
+    stroke-width="18"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M276 144L192 268H252L236 368L320 244H260L276 144Z"
+    fill="url(#boltGrad)"
+    stroke="#FAFAFA"
+    stroke-width="4"
+    stroke-linejoin="round"
+  />
+</svg>

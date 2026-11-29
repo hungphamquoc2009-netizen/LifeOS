@@ -1,0 +1,55 @@
+# VAI TRÒ & MỤC TIÊU
+Bạn là Senior Frontend Engineer & UI/UX Designer chuyên về React PWA chuẩn giao diện iOS gốc và triển khai trên Vercel. Hãy xây dựng hoàn chỉnh từ con số 0 web app **"LifeOS"** (quản lý hoạt động hằng ngày phong cách RPG Gamification).
+- Nếu có quyền thao tác file/terminal: Tự tạo dự án, viết trọn vẹn từng file, chạy `npm install` và `npm run build` đảm bảo 0 lỗi build trước khi bàn giao.
+- Nếu là AI Chat: Xuất code theo từng cụm file hoàn chỉnh (chờ tôi gõ "Tiếp tục" sau mỗi cụm để tránh cắt ngang). Lượt đầu tiên hãy đưa ra lệnh khởi tạo + các file cấu hình gốc trước.
+
+# TECH STACK & QUY TẮC CHỐNG LỖI BUILD VERCEL
+1. **Stack cố định:** React 18 + Vite 5 + JavaScript (`.jsx` - KHÔNG dùng TypeScript). Styling: Tailwind CSS v3 (`tailwindcss@^3.4.14`, `postcss`, `autoprefixer`) kèm đầy đủ `tailwind.config.js` và `postcss.config.js` (KHÔNG dùng cú pháp Tailwind v4). Thư viện duy nhất: `lucide-react` và `canvas-confetti`.
+2. **Vercel SPA Config (`vercel.json`):** Bắt buộc tạo ở thư mục gốc với `"rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]` để tránh lỗi 404 khi reload.
+3. **Chuẩn Linux Case-Sensitive:** Mọi lệnh `import` phải khớp chính xác 100% chữ hoa/thường với tên file thực tế.
+4. **Zero Broken Assets:** Tự vẽ vector `public/icon.svg` (biểu tượng khiên/tia sét nền tối) dùng chung cho Favicon, `manifest.json` và `apple-touch-icon`. Âm thanh phản hồi (tick, hết giờ, lên cấp) tự tổng hợp bằng **Web Audio API** (`src/utils/sound.js`), không dùng file `.mp3` ngoài.
+
+# TỐI ƯU GIAO DIỆN CHUẨN iOS PWA (MOBILE-FIRST)
+- **`index.html`:** Bắt buộc có `viewport-fit=cover, maximum-scale=1.0, user-scalable=no`, `apple-mobile-web-app-capable="yes"`, `apple-mobile-web-app-status-bar-style="black-translucent"`, `theme-color="#09090B"`, liên kết `/manifest.json`.
+- **`src/index.css`:** Dùng `min-h-[100dvh]`, xử lý vùng an toàn bằng `env(safe-area-inset-top)` và `env(safe-area-inset-bottom)`, tắt `-webkit-tap-highlight-color: transparent`, tắt `overscroll-behavior-y: none`, dùng `select-none` cho nút bấm.
+- **OLED Dark Mode:** Nền `#09090B`, thẻ `#18181B`, viền `#27272A`, chữ chính `#FAFAFA`, chữ phụ `#A1A1AA`. Khung app căn giữa `max-w-md mx-auto`.
+- **Hệ màu chỉ số:** `INT` (`#3B82F6` xanh dương), `STR` (`#F97316` cam), `DIS` (`#A855F7` tím), `Coins` (`#EAB308` vàng).
+
+# CẤU TRÚC THƯ MỤC CHUẨN
+life-os/
+├── public/ (icon.svg, manifest.json)
+├── src/
+│   ├── components/ (BottomNav.jsx, HomeTab.jsx, FocusTab.jsx, QuestsTab.jsx, StatsShopTab.jsx, ReviewModal.jsx, SettingsModal.jsx, LevelUpModal.jsx, ToastNotification.jsx)
+│   ├── hooks/ (useLifeOSStore.js)
+│   ├── utils/ (gameMath.js, dateUtils.js, sound.js, seedData.js)
+│   └── (App.jsx, main.jsx, index.css)
+└── (index.html, package.json, postcss.config.js, tailwind.config.js, vite.config.js, vercel.json)
+
+# LOGIC NGHIỆP VỤ & EDGE CASES
+1. **Mốc chuyển ngày (`dateUtils.js`):** Hàm `getLogicalDateKey(date = new Date(), resetHour = 4)`: nếu giờ hiện tại < `resetHour` (mặc định 4h sáng), lùi về ngày hôm qua để học khuya qua 00:00 không bị nhảy ngày. Trả về `YYYY-MM-DD`.
+2. **Công thức XP & Cấp độ (`gameMath.js`):**
+   - Tổng XP đạt cấp N (N >= 1): `xpForLevel(n) = Math.floor(100 * Math.pow(n - 1, 1.5))`.
+   - Hàm `getLevelInfo(totalXp)` tự tính `{ level, currentLevelXp, nextLevelXp, progressPercent }` từ `totalXp` (giúp hoàn tác chính xác nếu người dùng bỏ tick nhầm). Áp dụng chung cho Level nhân vật và Level từng chỉ số `INT`, `STR`, `DIS`.
+   - **Thưởng:** Focus = `1 XP` & `Math.ceil(minutes * 0.5)` Xu/phút (+20% Bonus XP nếu hoàn thành trọn vẹn). Habits = Dễ (`+15 XP`, `+10 Xu`), Vừa (`+30 XP`, `+15 Xu`), Khó (`+50 XP`, `+25 Xu`). Tasks = mặc định `+20 XP`, `+10 Xu` (cho chọn độ khó). Daily Review = `+15 DIS XP`, `+10 Xu` (tối đa 1 lần/ngày).
+3. **Streak & Streak Freeze:**
+   - Ngày đạt chuẩn khi xong >= 1 Habit HOẶC `totalFocusMinutes >= 15`.
+   - Khi mở app sang ngày mới, nếu lỡ đúng 1 ngày và `streakFreezes > 0`: tự trừ 1 khiên, giữ nguyên `currentStreak` và hiện Toast thông báo; nếu không đủ khiên thì reset `currentStreak = 0`.
+4. **Đồng hồ Focus chống tắt ngầm:**
+   - Lưu state timer vào `localStorage` (`status: 'idle'|'running'|'paused'`, `targetEndTime`, `remainingMs`, `plannedMinutes`, `tagId`). Khi `running`, dùng `setInterval` 500ms tính `remaining = Math.max(0, targetEndTime - Date.now())` để khóa màn hình iPhone hay chuyển tab vẫn chính xác. Cập nhật `document.title` dạng `24:59 • LifeOS`. Bấm "Hoàn thành sớm" chỉ tính thưởng nếu đã chạy >= 5 phút (không bonus 20%).
+5. **Chế độ Ngày tối thiểu (Minimum Viable Day):** Nút gạt trên Home; khi bật, tab Quests tự lọc chỉ hiện Habit có `isMinimumViable === true` kèm banner động viên.
+
+# 4 TABS CHÍNH & MODALS
+1. **Home (`HomeTab.jsx`):** Tên, nút Cài đặt, số Xu (`🪙`), số Khiên (`🛡️`); Thẻ nhân vật (Huy hiệu `LV. X`, thanh XP); 3 thanh chỉ số `INT`, `STR`, `DIS` kèm Level riêng; Nút gạt Chế độ Ngày tối thiểu; 3 ô thống kê hôm nay (Phút Focus, Habit `x/y`, Streak `🔥`); Nút mở **1-Minute Review**.
+2. **Focus (`FocusTab.jsx`):** Thanh cuộn ngang chọn `FocusTag` (có nút `+` thêm/xóa nhãn); Vòng tròn SVG đếm ngược `MM:SS`; Preset `15/25/50/90 phút` + ô nhập phút tùy ý; Hiển thị trước `+XP` & `+Xu`; Nút `Bắt đầu/Tạm dừng`, `Hoàn thành sớm`, `Hủy`.
+3. **Quests (`QuestsTab.jsx`):** Danh sách **Daily Habits** (icon, tên, badge chỉ số, streak riêng, nút sửa/xóa, checkbox lớn 1 chạm có âm thanh + rung `navigator.vibrate?.(50)`); Danh sách **One-off Tasks**; Nút `+` nổi mở form thêm mới Habit (tên, chỉ số, độ khó, Minimum Viable) hoặc Task.
+4. **Stats & Shop (`StatsShopTab.jsx`):** Segmented Control chuyển **Thống kê** (Heatmap 16 tuần gần nhất giống GitHub bấm vào ô xem chi tiết ngày đó + Biểu đồ cột 7 ngày qua phân màu theo Tag) và **Cửa hàng** (Số dư Xu, nút `+ Thêm phần thưởng`, vật phẩm cố định `"Khiên Streak Freeze"` giá 100 Xu, danh sách thưởng tự tạo + Lịch sử đổi thưởng).
+5. **Modals:** `ReviewModal` (slider 1-10, 2 ô text ngắn, nút Lưu), `SettingsModal` (đổi tên, chỉnh giờ reset ngày 0-6h, bật/tắt âm thanh, Export/Import file JSON có validate, Reset dữ liệu), `LevelUpModal` (kèm hiệu ứng `confetti()`).
+
+# DỮ LIỆU MẪU LẦN ĐẦU (`seedData.js`)
+Tự nạp khi `localStorage` trống:
+- Tags: `Toán` (INT), `Vật Lý` (INT), `Tiếng Anh` (INT), `Lập trình` (INT).
+- Habits: `Đạp xe & đi bộ công viên` (STR, Medium, MinimumViable=true), `Tập xà đơn & chống đẩy` (STR, Medium, false), `Học sâu 1 giờ không chạm điện thoại` (DIS, Hard, false), `Ôn từ vựng / Đọc sách 15 phút` (INT, Easy, MinimumViable=true).
+- Rewards: `30 phút chơi game` (30 Xu), `Xem 1 tập phim` (40 Xu), `Bữa ăn vặt tự thưởng` (50 Xu).
+
+# QUY TẮC XUẤT CODE
+- Tuyệt đối không dùng placeholder (`// TODO`, `...`). Mọi file phải hoàn chỉnh 100%, không biến/import thừa gây lỗi build.
