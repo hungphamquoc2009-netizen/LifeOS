@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   BarChart3,
   Cake,
   Check,
+  Copy,
+  Download,
   ExternalLink,
   HandCoins,
   ListChecks,
@@ -25,7 +27,10 @@ import {
   formatDisplayDate,
   getLastNDaysKeys,
 } from "../utils/dateUtils.js";
-import { computeCategoryBreakdown } from "../utils/financeStats.js";
+import {
+  computeCategoryBreakdown,
+  downloadTransactionsCsv,
+} from "../utils/financeStats.js";
 import { verifyVaultPin } from "../utils/pinHash.js";
 import {
   daysUntilBirthday,
@@ -67,6 +72,13 @@ const PERIOD_PRESETS = [
   { days: 7, label: "7 ngày" },
   { days: 14, label: "14 ngày" },
   { days: 30, label: "30 ngày" },
+];
+
+const QUICK_AMOUNT_DELTAS = [
+  { value: 10000, label: "+10k" },
+  { value: 20000, label: "+20k" },
+  { value: 50000, label: "+50k" },
+  { value: 100000, label: "+100k" },
 ];
 
 function formatMoney(amount) {
@@ -269,16 +281,35 @@ function BudgetModal({ initialBudget, initialDays, onSave, onClose }) {
   );
 }
 
-function TransactionModal({ todayKey, onSave, onClose }) {
-  const [draft, setDraft] = useState({
-    type: "expense",
-    amount: "",
-    category: "other",
-    title: "",
-    dateKey: todayKey,
-  });
+function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
+  const isEditing = Boolean(initialTransaction?.id);
+  const [draft, setDraft] = useState(() =>
+    initialTransaction
+      ? {
+          type: initialTransaction.type || "expense",
+          amount: String(initialTransaction.amount ?? ""),
+          category: initialTransaction.category || "other",
+          title: initialTransaction.title || "",
+          dateKey: initialTransaction.dateKey || todayKey,
+        }
+      : {
+          type: "expense",
+          amount: "",
+          category: "other",
+          title: "",
+          dateKey: todayKey,
+        },
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+
+  const addQuickAmount = (delta) => {
+    const current = Number(draft.amount);
+    const base =
+      Number.isFinite(current) && current > 0 ? Math.trunc(current) : 0;
+    setError("");
+    setDraft((prev) => ({ ...prev, amount: String(base + delta) }));
+  };
 
   const submit = async (event) => {
     event.preventDefault();
@@ -289,7 +320,7 @@ function TransactionModal({ todayKey, onSave, onClose }) {
     }
     setPending(true);
     setError("");
-    const ok = await onSave({
+    const ok = await onSave(initialTransaction?.id ?? null, {
       type: draft.type,
       amount: numeric,
       category: draft.category,
@@ -301,10 +332,12 @@ function TransactionModal({ todayKey, onSave, onClose }) {
   };
 
   return (
-    <Modal label="Ghi thu chi" onClose={onClose}>
+    <Modal label={isEditing ? "Sửa thu chi" : "Ghi thu chi"} onClose={onClose}>
       <div className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-200 bg-white p-4 pb-6 text-zinc-900 sm:rounded-3xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold">Ghi thu / chi</h2>
+          <h2 className="text-lg font-bold">
+            {isEditing ? "Sửa thu / chi" : "Ghi thu / chi"}
+          </h2>
           <button
             type="button"
             aria-label="Đóng biểu mẫu thu chi"
@@ -344,24 +377,56 @@ function TransactionModal({ todayKey, onSave, onClose }) {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
-                Số tiền (VNĐ)
-                <input
-                  className={`${inputStyle} font-mono`}
-                  type="number"
-                  min="1"
-                  step="1"
-                  name="amount"
-                  value={draft.amount}
-                  onChange={(e) => {
-                    setError("");
-                    setDraft((prev) => ({ ...prev, amount: e.target.value }));
-                  }}
-                  required
-                />
-              </label>
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Số tiền (VNĐ)
+              <input
+                className={`${inputStyle} font-mono`}
+                type="number"
+                min="1"
+                step="1"
+                name="amount"
+                value={draft.amount}
+                onChange={(e) => {
+                  setError("");
+                  setDraft((prev) => ({ ...prev, amount: e.target.value }));
+                }}
+                required
+              />
+            </label>
 
+            <div
+              role="group"
+              aria-label="Cộng nhanh số tiền"
+              className="grid grid-cols-4 gap-1.5"
+            >
+              {QUICK_AMOUNT_DELTAS.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => addQuickAmount(value)}
+                  className="min-h-9 rounded-xl border border-zinc-300 bg-zinc-50 font-mono text-xs font-semibold text-zinc-700 transition-colors hover:border-violet-500/60 active:scale-95 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:border-violet-400/60"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Nội dung
+              <input
+                className={inputStyle}
+                name="title"
+                placeholder="Gửi xe, tài liệu, đi chơi..."
+                value={draft.title}
+                onChange={(e) => {
+                  setError("");
+                  setDraft((prev) => ({ ...prev, title: e.target.value }));
+                }}
+                required
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
               <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
                 Danh mục
                 <select
@@ -378,23 +443,6 @@ function TransactionModal({ todayKey, onSave, onClose }) {
                     </option>
                   ))}
                 </select>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
-                Nội dung
-                <input
-                  className={inputStyle}
-                  name="title"
-                  placeholder="Gửi xe, tài liệu, đi chơi..."
-                  value={draft.title}
-                  onChange={(e) => {
-                    setError("");
-                    setDraft((prev) => ({ ...prev, title: e.target.value }));
-                  }}
-                  required
-                />
               </label>
 
               <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
@@ -430,7 +478,7 @@ function TransactionModal({ todayKey, onSave, onClose }) {
                 type="submit"
                 className="inline-flex min-h-10 items-center rounded-xl bg-violet-600 px-4 text-sm font-bold text-white hover:bg-violet-500 dark:bg-violet-500"
               >
-                Lưu
+                {isEditing ? "Cập nhật" : "Lưu"}
               </button>
             </div>
           </fieldset>
@@ -1601,12 +1649,14 @@ function VaultPinLock({ expectedHash, onUnlock }) {
 }
 
 export default function VaultTab({
+  subTabTarget,
   state,
   vaultPinHash = null,
   vaultUnlocked = true,
   onUnlockVault,
   onLockVault,
   onAddTransaction,
+  onSaveTransaction,
   onDeleteTransaction,
   onSaveDebt,
   onToggleDebtSettled,
@@ -1629,9 +1679,12 @@ export default function VaultTab({
   onUpdateSettings,
 }) {
   const calendarTodayKey = formatDateKey(new Date());
+  const currentMonthKey = calendarTodayKey.slice(0, 7);
   const [txFilter, setTxFilter] = useState("all"); // "all" | "expense" | "income"
+  const [selectedTxMonth, setSelectedTxMonth] = useState("all");
+  const [txQuery, setTxQuery] = useState("");
   const [chartDays, setChartDays] = useState(7);
-  const [txModalOpen, setTxModalOpen] = useState(false);
+  const [txModal, setTxModal] = useState(null);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [debtModal, setDebtModal] = useState(null);
   const [recordDebtTx, setRecordDebtTx] = useState(false);
@@ -1645,6 +1698,27 @@ export default function VaultTab({
   const [noteQuery, setNoteQuery] = useState("");
   const [noteTagFilter, setNoteTagFilter] = useState("all");
   const [noteModal, setNoteModal] = useState(null);
+  const [copiedNoteId, setCopiedNoteId] = useState(null);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+
+  const handleCopyNote = async (note) => {
+    const copyText =
+      [note.content?.trim(), note.url?.trim()].filter(Boolean).join("\n") ||
+      note.title;
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(copyText);
+      setCopiedNoteId(note.id);
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedNoteId((prev) => (prev === note.id ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard API can fail in restricted contexts.
+    }
+  };
 
   const categoryBreakdown = useMemo(
     () =>
@@ -1680,15 +1754,36 @@ export default function VaultTab({
   const overBudget = periodSummary.expense > budget;
   const nearBudget = !overBudget && budgetPercent >= 80;
 
+  const txMonthOptions = useMemo(() => {
+    const keys = new Set([currentMonthKey]);
+    for (const tx of state.transactions || []) {
+      if (typeof tx.dateKey === "string" && /^\d{4}-\d{2}/.test(tx.dateKey)) {
+        keys.add(tx.dateKey.slice(0, 7));
+      }
+    }
+    return [...keys].sort((a, b) => b.localeCompare(a));
+  }, [state.transactions, currentMonthKey]);
+
   const filteredTransactions = useMemo(() => {
     const items = state.transactions || [];
+    const query = txQuery.trim().toLowerCase();
     return items
-      .filter((tx) => txFilter === "all" || tx.type === txFilter)
+      .filter((tx) => {
+        if (txFilter !== "all" && tx.type !== txFilter) return false;
+        if (
+          selectedTxMonth !== "all" &&
+          !tx.dateKey?.startsWith(selectedTxMonth)
+        ) {
+          return false;
+        }
+        if (query && !tx.title.toLowerCase().includes(query)) return false;
+        return true;
+      })
       .sort((a, b) => {
         if (a.dateKey !== b.dateKey) return b.dateKey.localeCompare(a.dateKey);
         return (b.createdAt || "").localeCompare(a.createdAt || "");
       });
-  }, [state.transactions, txFilter]);
+  }, [state.transactions, txFilter, selectedTxMonth, txQuery]);
 
   const debts = state.debts || [];
   const lentDebts = debts.filter((d) => d.direction === "lent");
@@ -1789,7 +1884,7 @@ export default function VaultTab({
             </button>
             <button
               type="button"
-              onClick={() => setTxModalOpen(true)}
+              onClick={() => setTxModal({ transaction: null })}
               className="u213-add"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1866,6 +1961,50 @@ export default function VaultTab({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label className="relative min-w-[130px] flex-1">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 u213-muted"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Tìm kiếm giao dịch"
+              placeholder="Tìm giao dịch..."
+              value={txQuery}
+              onChange={(e) => setTxQuery(e.target.value)}
+              className="u213-control w-full rounded-xl py-1.5 pl-8 pr-2.5 text-xs"
+            />
+          </label>
+          <select
+            aria-label="Lọc theo tháng"
+            value={selectedTxMonth}
+            onChange={(e) => setSelectedTxMonth(e.target.value)}
+            className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
+          >
+            <option value="all">Tất cả</option>
+            {txMonthOptions.map((key) => {
+              const [year, month] = key.split("-");
+              return (
+                <option key={key} value={key}>
+                  {month}/{year}
+                </option>
+              );
+            })}
+          </select>
+          <button
+            type="button"
+            disabled={!(state.transactions || []).length}
+            onClick={() =>
+              downloadTransactionsCsv(state.transactions || [], selectedTxMonth)
+            }
+            className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-45"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Xuất CSV
+          </button>
+        </div>
+
         {filteredTransactions.length ? (
           <ul className="space-y-1.5">
             {filteredTransactions.map((tx) => (
@@ -1882,9 +2021,9 @@ export default function VaultTab({
                     </span>
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1">
                   <span
-                    className={`font-mono font-bold ${
+                    className={`mr-1 font-mono font-bold ${
                       tx.type === "income"
                         ? "text-emerald-700 dark:text-emerald-300"
                         : "text-rose-600 dark:text-rose-300"
@@ -1893,6 +2032,14 @@ export default function VaultTab({
                     {tx.type === "income" ? "+" : "-"}
                     {formatMoney(tx.amount)}
                   </span>
+                  <button
+                    type="button"
+                    aria-label={`Sửa ${tx.title}`}
+                    onClick={() => setTxModal({ transaction: tx })}
+                    className="u213-control inline-flex h-7 w-7 items-center justify-center rounded-lg"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
                   <button
                     type="button"
                     aria-label={`Xóa ${tx.title}`}
@@ -2496,7 +2643,7 @@ export default function VaultTab({
               key={note.id}
               className="u213-row space-y-1.5 rounded-2xl border p-3 text-xs"
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="rounded-full border u213-divider px-2 py-0.5 text-[10px] font-semibold u213-muted">
@@ -2514,6 +2661,25 @@ export default function VaultTab({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Sao chép ${note.title}`}
+                    onClick={() => handleCopyNote(note)}
+                    className={`u213-control inline-flex h-8 items-center justify-center gap-1 rounded-lg ${
+                      copiedNoteId === note.id
+                        ? "u213-checked px-2 text-[11px] font-bold"
+                        : "w-8"
+                    }`}
+                  >
+                    {copiedNoteId === note.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Đã chép</span>
+                      </>
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     aria-label={`Ghim ${note.title}`}
@@ -2602,6 +2768,8 @@ export default function VaultTab({
   return (
     <div className="px-4 pb-6 pt-4">
       <ScheduleFeatureTabs
+        key={subTabTarget?.request}
+        initialTabKey={subTabTarget?.key}
         tabListLabel="Chế độ Ví và Kho"
         heading={
           <div className="flex items-center justify-center gap-2">
@@ -2641,11 +2809,14 @@ export default function VaultTab({
         ]}
       />
 
-      {txModalOpen && (
+      {txModal && (
         <TransactionModal
+          initialTransaction={txModal.transaction}
           todayKey={calendarTodayKey}
-          onSave={onAddTransaction}
-          onClose={() => setTxModalOpen(false)}
+          onSave={
+            onSaveTransaction ?? ((_, draft) => onAddTransaction?.(draft))
+          }
+          onClose={() => setTxModal(null)}
         />
       )}
       {budgetModalOpen && (

@@ -2,6 +2,10 @@ export function isValidPin(pin) {
   return typeof pin === "string" && /^\d{4}$/.test(pin);
 }
 
+export function isVaultUnlocked(vaultPinHash, unlockedPinHash) {
+  return !vaultPinHash || unlockedPinHash === vaultPinHash;
+}
+
 function fallbackPinHash(input) {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;

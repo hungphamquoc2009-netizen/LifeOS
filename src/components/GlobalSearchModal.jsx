@@ -38,6 +38,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
         items.push({
           key: `plan-${plan.id}`,
           tab: "schedule",
+          subTab: "day",
           badge: "Kế hoạch",
           title: plan.title,
           meta: `${formatDisplayDate(plan.date, true)}${plan.startTime ? ` · ${plan.startTime}` : ""}`,
@@ -54,6 +55,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
         items.push({
           key: `deadline-${dl.id}`,
           tab: "schedule",
+          subTab: "deadlines",
           badge: "Deadline",
           title: dl.title,
           meta: `Hạn ${formatDisplayDate(dl.dueDate, true)}${dl.completed ? " · Đã xong" : ""}`,
@@ -70,6 +72,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
         items.push({
           key: `note-${note.id}`,
           tab: "vault",
+          subTab: "notes",
           badge: "Kho lưu trữ",
           title: note.title,
           meta: note.content ? note.content.slice(0, 60) : "Ghi chú kho",
@@ -84,6 +87,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
         items.push({
           key: `debt-${debt.id}`,
           tab: "vault",
+          subTab: "wallet",
           badge: "Vay mượn",
           title: `${debt.direction === "lent" ? "Cho mượn" : "Đang vay"}: ${debt.person}`,
           meta: `${Number(debt.amount || 0).toLocaleString("vi-VN")}₫${debt.note ? ` · ${debt.note}` : ""}`,
@@ -98,6 +102,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
         items.push({
           key: `chore-${chore.id}`,
           tab: "vault",
+          subTab: "chores",
           badge: "Định kỳ",
           title: chore.title,
           meta: `Mỗi ${chore.intervalDays} ngày`,
@@ -112,6 +117,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
         items.push({
           key: `bd-${bd.id}`,
           tab: "vault",
+          subTab: "chores",
           badge: "Sinh nhật",
           title: bd.name,
           meta: `${String(bd.day).padStart(2, "0")}/${String(bd.month).padStart(2, "0")}`,
@@ -169,7 +175,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
                     <button
                       type="button"
                       onClick={() => {
-                        onNavigate(item.tab);
+                        onNavigate(item.tab, item.subTab);
                         onClose();
                       }}
                       className="flex w-full items-start gap-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 p-2.5 text-left transition-colors hover:border-violet-500/60 dark:border-zinc-800 dark:bg-zinc-900/70"

@@ -73,7 +73,7 @@ export function setAmbientVolume(volume) {
   const safe = Math.max(0, Math.min(1, Number(volume) || 0));
   currentVolume = safe;
   if (activeNodes && ambientCtx) {
-    activeNodes.gain.gain.setValueAtTime(safe * 0.35, ambientCtx.currentTime);
+    activeNodes.gain.gain.setTargetAtTime(safe * 0.35, ambientCtx.currentTime, 0.02);
   }
 }
 

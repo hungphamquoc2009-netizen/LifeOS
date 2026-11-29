@@ -19,23 +19,26 @@ export function WellnessCard({ log, onSetSupplement }) {
     (slot) => log.supplements[slot],
   ).length;
   return (
-    <details className={`${card} group`}>
-      <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-100 [&::-webkit-details-marker]:hidden">
-        <span>Vi chất</span>
-        <span className="flex items-center gap-2 font-mono text-xs font-medium text-zinc-600 dark:text-zinc-400">
-          {supplementCount}/2{" "}
-          <ChevronDown
-            size={15}
-            className="transition-transform group-open:rotate-180"
-            aria-hidden="true"
-          />
+    <section
+      aria-labelledby="wellness-heading"
+      className={`${card} flex min-h-12 flex-wrap items-center justify-between gap-2 py-2`}
+    >
+      <div className="flex items-center gap-2">
+        <h2
+          id="wellness-heading"
+          className="text-sm font-bold text-zinc-900 dark:text-zinc-100"
+        >
+          Vi chất
+        </h2>
+        <span className="font-mono text-xs font-medium text-zinc-600 dark:text-zinc-400">
+          {supplementCount}/2
         </span>
-      </summary>
-      <div className="grid grid-cols-2 gap-2 pb-3">
+      </div>
+      <div className="flex items-center gap-2">
         {SUPPLEMENT_SLOTS.map((slot) => (
           <label
             key={slot}
-            className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl bg-zinc-100 px-2.5 py-1.5 text-sm text-zinc-800 dark:bg-[#09090B] dark:text-zinc-100"
+            className="flex min-h-10 cursor-pointer items-center gap-2 rounded-xl bg-zinc-100 px-2.5 py-1 text-sm text-zinc-800 dark:bg-[#09090B] dark:text-zinc-100"
           >
             <NeonCheckbox
               checked={log.supplements[slot]}
@@ -45,7 +48,7 @@ export function WellnessCard({ log, onSetSupplement }) {
           </label>
         ))}
       </div>
-    </details>
+    </section>
   );
 }
 

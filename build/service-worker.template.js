@@ -41,3 +41,17 @@ self.addEventListener("fetch", (event) => {
       .then(async (cache) => (await cache.match(key)) || fetch(request)),
   );
 });
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+      const existing = clients.find((client) => "focus" in client);
+      if (existing) return existing.focus();
+      if (self.clients.openWindow) return self.clients.openWindow("/");
+    })(),
+  );
+});

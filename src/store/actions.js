@@ -19,6 +19,7 @@ import {
   isCountdown,
   isHexHash,
   isPositiveInteger,
+  isReminderLeadMinutes,
   isSchedulePlan,
   isTheme,
   isTimetableLesson,
@@ -87,7 +88,7 @@ function saveEntry(
     return warn(ctx, "Dữ liệu không hợp lệ.");
   const schema = entrySchemas[name];
   const values = {
-    ...schema.defaults,
+    ...structuredClone(schema.defaults),
     ...existing,
     ...draft,
     ...managedFields?.(existing),
@@ -420,9 +421,19 @@ const handlers = {
     if (!["study", "work", "personal", "health", "other"].includes(category))
       return warn(ctx, "Nhóm lịch trình không hợp lệ.");
     const trimmed = title.trim();
+    const firstReviewDate = addDaysToKey(baseDateKey, 1);
+    const plans = ctx.state.schedulePlans;
+    if (
+      plans.some(
+        (plan) =>
+          plan.date === firstReviewDate && plan.title === `Ôn lần 1: ${trimmed}`,
+      )
+    ) {
+      return warn(ctx, "Lịch ôn cho mục này đã tồn tại.");
+    }
     const offsets = [1, 3, 7, 14];
     offsets.forEach((offset, idx) => {
-      ctx.state.schedulePlans.push({
+      plans.push({
         id: `${ctx.id}-sr-${offset}`,
         date: addDaysToKey(baseDateKey, offset),
         title: `Ôn lần ${idx + 1}: ${trimmed}`,
@@ -439,6 +450,14 @@ const handlers = {
     feedback(ctx, "Đã tạo 4 lịch ôn ngắt quãng (1–3–7–14 ngày).", "success");
   },
   saveDeadline(ctx, id, draft) {
+    if (Array.isArray(draft?.subtasks)) {
+      const subtasks = draft.subtasks.map((item, i) => ({
+        id: VALID_ID(item?.id) ? item.id : `${ctx.id}-st-${i + 1}`,
+        text: typeof item?.text === "string" ? item.text.trim() : "",
+        done: item?.done === undefined ? false : item.done,
+      }));
+      draft = { ...draft, subtasks };
+    }
     saveAndNotify(
       ctx,
       "deadlines",
@@ -452,6 +471,13 @@ const handlers = {
       }),
     );
   },
+  toggleDeadlineSubtask(ctx, deadlineId, subtaskId) {
+    const deadline = ctx.state.deadlines.find((item) => item.id === deadlineId);
+    const subtask = deadline?.subtasks.find((item) => item.id === subtaskId);
+    if (!subtask) return;
+    subtask.done = !subtask.done;
+    ctx.sound = "tick";
+  },
   toggleDeadline(ctx, id) {
     const item = ctx.state.deadlines.find((entry) => entry.id === id);
     if (!item) return;
@@ -464,16 +490,23 @@ const handlers = {
       item.completed ? "success" : "info",
     );
   },
-  deleteDeadline: (ctx, id) =>
+  deleteDeadline(ctx, id) {
+    if (ctx.timer.deadlineId === id) ctx.timer.deadlineId = null;
     removeAndNotify(
       ctx,
       ctx.state.deadlines,
       id,
       "Đã xóa deadline.",
       "deadlines",
-    ),
+    );
+  },
   addWorkout(ctx, draft) {
-    const prevKey = draft?.name && draft?.unit
+    return handlers.saveWorkout(ctx, ctx.day, null, draft);
+  },
+  saveWorkout(ctx, dayKey, id, draft) {
+    if (!isDateKey(dayKey)) return warn(ctx, "Ngày không hợp lệ.");
+    const workouts = ctx.state.dailyLogs[dayKey]?.workouts ?? [];
+    const prevKey = id == null && draft?.name && draft?.unit
       ? normalizeWorkoutKey(draft.name, draft.unit)
       : null;
     const prevRecord = prevKey
@@ -483,13 +516,15 @@ const handlers = {
       !saveEntry(
         ctx,
         "workouts",
-        null,
+        id,
         draft,
-        () => ({ loggedAt: ctx.iso }),
-        logFor(ctx.state, ctx.day).workouts,
+        (existing) => ({ loggedAt: existing?.loggedAt ?? ctx.iso }),
+        workouts,
       )
     )
       return;
+    if (id != null) return feedback(ctx, "Đã cập nhật buổi tập.", "tick");
+    logFor(ctx.state, dayKey).workouts = workouts;
     if (prevRecord && draft.value > prevRecord.maxValue) {
       feedback(
         ctx,
@@ -508,16 +543,20 @@ const handlers = {
       });
   },
   addTransaction(ctx, draft) {
-    if (
-      !saveEntry(ctx, "transactions", null, draft, () => ({
-        createdAt: ctx.iso,
-        dateKey: draft.dateKey === undefined ? ctx.calendarDate : draft.dateKey,
-      }))
-    )
-      return;
-    feedback(
+    return handlers.saveTransaction(ctx, null, draft);
+  },
+  saveTransaction(ctx, id, draft) {
+    saveAndNotify(
       ctx,
-      draft.type === "income" ? "Đã ghi khoản thu." : "Đã ghi khoản chi.",
+      "transactions",
+      id,
+      draft,
+      draft?.type === "income" ? "Đã ghi khoản thu." : "Đã ghi khoản chi.",
+      "Đã cập nhật giao dịch.",
+      (existing) => ({
+        createdAt: existing?.createdAt ?? ctx.iso,
+        dateKey: draft.dateKey ?? existing?.dateKey ?? ctx.calendarDate,
+      }),
     );
   },
   deleteTransaction: (ctx, id) =>
@@ -918,6 +957,18 @@ const handlers = {
       return warn(ctx, "Mốc thời gian sao lưu không hợp lệ.");
     if (changes && Object.hasOwn(changes, "theme") && !isTheme(changes.theme))
       return warn(ctx, "Chế độ giao diện không hợp lệ.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "notificationsEnabled") &&
+      typeof changes.notificationsEnabled !== "boolean"
+    )
+      return warn(ctx, "Trạng thái thông báo không hợp lệ.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "reminderLeadMinutes") &&
+      !isReminderLeadMinutes(changes.reminderLeadMinutes)
+    )
+      return warn(ctx, "Thời gian nhắc trước phải từ 0 đến 120 phút.");
     const changesWaterGoal = changes && Object.hasOwn(changes, "waterGoal");
     if (changesWaterGoal && !isWaterGoal(changes.waterGoal))
       return warn(ctx, "Mục tiêu nước phải là số nguyên dương.");
@@ -934,6 +985,12 @@ const handlers = {
         Object.hasOwn(changes, "budgetPeriodDays"))
     ) {
       feedback(ctx, "Đã lưu ngân sách chi tiêu.", "success");
+    } else if (
+      changes &&
+      (Object.hasOwn(changes, "notificationsEnabled") ||
+        Object.hasOwn(changes, "reminderLeadMinutes"))
+    ) {
+      feedback(ctx, "Đã lưu cài đặt thông báo nhắc nhở.", "success");
     }
   },
   toggleMinimumViableMode(ctx) {

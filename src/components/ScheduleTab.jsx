@@ -20,6 +20,7 @@ import {
 import {
   addDaysToKey,
   diffDaysBetweenKeys,
+  getWeekdayShort,
   parseDateKey,
 } from "../utils/dateUtils.js";
 import { downloadScheduleIcs, getExportablePlans } from "../utils/icsExport.js";
@@ -55,6 +56,7 @@ const CATEGORIES = {
 
 const REPEAT_OPTIONS = {
   none: "Không lặp",
+  daily: "Hằng ngày",
   weekly: "Hằng tuần",
   monthly: "Hằng tháng",
 };
@@ -87,6 +89,29 @@ function getWeekDays(anchorKey) {
   const dayIndex = (parseDateKey(anchorKey).getDay() + 6) % 7;
   const monday = addDaysToKey(anchorKey, -dayIndex);
   return WEEKDAY_SHORT.map((_, offset) => addDaysToKey(monday, offset));
+}
+
+function shiftMonthKey(monthKey, delta) {
+  const [year, month] = monthKey.split("-").map(Number);
+  const d = new Date(year, month - 1 + delta, 1, 12);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function getMonthGridDays(monthKey) {
+  const [year, month] = monthKey.split("-").map(Number);
+  const firstDay = new Date(year, month - 1, 1, 12);
+  const leadingOffset = (firstDay.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const totalCells = Math.ceil((leadingOffset + daysInMonth) / 7) * 7;
+  return {
+    year,
+    month,
+    cells: Array.from({ length: totalCells }, (_, idx) => {
+      const dayNumber = idx - leadingOffset + 1;
+      if (dayNumber < 1 || dayNumber > daysInMonth) return null;
+      return `${year}-${String(month).padStart(2, "0")}-${String(dayNumber).padStart(2, "0")}`;
+    }),
+  };
 }
 
 function formatRelativeDay(dateKey, todayKey) {
@@ -365,6 +390,7 @@ function PlanModal({
 
 function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
   const isEditing = Boolean(initialDeadline?.id);
+  const nextStepKey = useRef(0);
   const [draft, setDraft] = useState(() =>
     initialDeadline
       ? { ...initialDeadline }
@@ -375,6 +401,14 @@ function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
           subject: "",
           note: "",
         },
+  );
+  const [subtasks, setSubtasks] = useState(() =>
+    (initialDeadline?.subtasks || []).map((step) => ({
+      _key: `init-${++nextStepKey.current}`,
+      id: step.id,
+      text: step.text || "",
+      done: Boolean(step.done),
+    })),
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -396,7 +430,17 @@ function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
     }
     setPending(true);
     setError("");
-    const saved = await onSave(initialDeadline?.id ?? null, draft);
+    const cleanedSubtasks = subtasks
+      .map((step) => ({
+        ...(step.id ? { id: step.id } : {}),
+        text: step.text.trim(),
+        done: Boolean(step.done),
+      }))
+      .filter((step) => step.text.length > 0);
+    const saved = await onSave(initialDeadline?.id ?? null, {
+      ...draft,
+      subtasks: cleanedSubtasks,
+    });
     setPending(false);
     if (saved) onClose();
   };
@@ -487,6 +531,63 @@ function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
               />
             </label>
 
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                  Các bước con (tùy chọn)
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSubtasks((prev) => [
+                      ...prev,
+                      {
+                        _key: `new-${++nextStepKey.current}`,
+                        text: "",
+                        done: false,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-2 py-1 text-xs font-semibold text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:text-zinc-200"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Thêm bước
+                </button>
+              </div>
+              {subtasks.map((step, idx) => (
+                <div key={step._key} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    aria-label={`Bước ${idx + 1}`}
+                    placeholder={`Bước ${idx + 1} (VD: Đọc tài liệu)`}
+                    value={step.text}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setError("");
+                      setSubtasks((prev) =>
+                        prev.map((row) =>
+                          row._key === step._key ? { ...row, text: val } : row,
+                        ),
+                      );
+                    }}
+                    className="w-full min-w-0 flex-1 rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Xóa bước ${idx + 1}`}
+                    onClick={() =>
+                      setSubtasks((prev) =>
+                        prev.filter((row) => row._key !== step._key),
+                      )
+                    }
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-zinc-300 text-rose-600 dark:border-zinc-700 dark:text-rose-300"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
             {error && (
               <p
                 role="alert"
@@ -534,11 +635,9 @@ function PlanCard({
       : plan.startTime
     : "Cả ngày";
   const repeatLabel =
-    plan.repeat === "weekly"
-      ? "Hằng tuần"
-      : plan.repeat === "monthly"
-        ? "Hằng tháng"
-        : "";
+    plan.repeat && plan.repeat !== "none"
+      ? REPEAT_OPTIONS[plan.repeat] || ""
+      : "";
 
   return (
     <li
@@ -658,24 +757,47 @@ function formatFocusMinutes(minutes) {
 }
 
 export default function ScheduleTab({
+  subTabTarget,
   todayKey,
   plans = [],
   deadlines = [],
   timetable = {},
   dailyLogs = {},
+  reminderLeadMinutes = 15,
   onSavePlan,
   onTogglePlan,
   onDeletePlan,
   onSaveDeadline,
   onToggleDeadline,
+  onToggleDeadlineSubtask,
   onDeleteDeadline,
   onCreateSpacedReview,
 }) {
-  const [selectedDate, setSelectedDate] = useState(todayKey);
+  const [pickedDate, setPickedDate] = useState(null);
+  const [calendarView, setCalendarView] = useState("week");
+  const [pickedMonth, setPickedMonth] = useState(null);
   const [modalState, setModalState] = useState(null); // null | { plan: object | null }
   const [deadlineModalState, setDeadlineModalState] = useState(null); // null | { deadline: object | null }
 
+  const selectedDate = pickedDate ?? todayKey;
+  const activeMonthKey = pickedMonth ?? selectedDate.slice(0, 7);
   const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
+  const monthGrid = useMemo(
+    () => getMonthGridDays(activeMonthKey),
+    [activeMonthKey],
+  );
+  const dateRangeStart = addDaysToKey(
+    todayKey,
+    Math.floor(diffDaysBetweenKeys(todayKey, selectedDate) / 7) * 7,
+  );
+  const planningDays = Array.from({ length: 7 }, (_, index) =>
+    addDaysToKey(dateRangeStart, index),
+  );
+
+  function setSelectedDate(date) {
+    setPickedDate(date === todayKey ? null : date);
+    setPickedMonth(null);
+  }
 
   const dayPlans = useMemo(
     () => getPlansForDate(plans, selectedDate),
@@ -753,28 +875,61 @@ export default function ScheduleTab({
   const dayContent = (
     <>
       <section
-        aria-label="Chọn ngày trong tuần"
+        aria-label={
+          calendarView === "month"
+            ? "Chọn ngày trong tháng"
+            : "Chọn ngày trong tuần"
+        }
         className="space-y-3 u213-section"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="Tuần trước"
-              onClick={() => setSelectedDate((prev) => addDaysToKey(prev, -7))}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              aria-label="Tuần sau"
-              onClick={() => setSelectedDate((prev) => addDaysToKey(prev, 7))}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-            {selectedDate !== todayKey && (
+            {calendarView === "week" ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="Tuần trước"
+                  onClick={() => setSelectedDate(addDaysToKey(selectedDate, -7))}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Tuần sau"
+                  onClick={() => setSelectedDate(addDaysToKey(selectedDate, 7))}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  aria-label="Tháng trước"
+                  onClick={() =>
+                    setPickedMonth(shiftMonthKey(activeMonthKey, -1))
+                  }
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Tháng sau"
+                  onClick={() =>
+                    setPickedMonth(shiftMonthKey(activeMonthKey, 1))
+                  }
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </>
+            )}
+            {(selectedDate !== todayKey ||
+              (calendarView === "month" &&
+                activeMonthKey !== todayKey.slice(0, 7))) && (
               <button
                 type="button"
                 onClick={() => setSelectedDate(todayKey)}
@@ -785,51 +940,144 @@ export default function ScheduleTab({
             )}
           </div>
 
-          <label className="inline-flex items-center gap-1.5 text-xs u213-muted">
-            <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-            <input
-              type="date"
-              aria-label="Chọn ngày cụ thể"
-              value={selectedDate}
-              onChange={(e) => {
-                if (e.target.value) setSelectedDate(e.target.value);
-              }}
-              className="u213-control min-w-0 rounded-lg px-2 py-1 font-mono text-xs"
-            />
-          </label>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div
+              role="group"
+              aria-label="Chế độ xem lịch"
+              className="inline-flex rounded-xl border u213-divider p-0.5"
+            >
+              {[
+                ["week", "Tuần"],
+                ["month", "Tháng"],
+              ].map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={calendarView === mode}
+                  onClick={() => {
+                    setPickedMonth(null);
+                    setCalendarView(mode);
+                  }}
+                  className={`min-h-7 rounded-lg px-2.5 text-xs font-bold ${
+                    calendarView === mode
+                      ? "bg-violet-600 text-white dark:bg-violet-500"
+                      : "u213-muted"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 text-xs u213-muted">
+              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+              <input
+                type="date"
+                aria-label="Chọn ngày cụ thể"
+                value={selectedDate}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedDate(e.target.value);
+                }}
+                className="u213-control min-w-0 rounded-lg px-2 py-1 font-mono text-xs"
+              />
+            </label>
+          </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1">
-          {weekDays.map((dayKey, index) => {
-            const dateObj = parseDateKey(dayKey);
-            const isSelected = dayKey === selectedDate;
-            const isToday = dayKey === todayKey;
-            const count = getPlansForDate(plans, dayKey).length;
-            return (
-              <button
-                key={dayKey}
-                type="button"
-                onClick={() => setSelectedDate(dayKey)}
-                aria-pressed={isSelected}
-                aria-current={isToday ? "date" : undefined}
-                aria-label={`${fullDateFormat.format(dateObj)}${count ? `, ${count} kế hoạch` : ""}`}
-                className="u213-day"
-              >
-                <span className="text-[11px]">{WEEKDAY_SHORT[index]}</span>
-                <span className="font-mono text-sm">{dateObj.getDate()}</span>
-                {count > 0 && (
-                  <span
-                    className="u213-event"
-                    aria-hidden="true"
-                    style={{ animationDelay: `${0.15 + index * 0.09}s` }}
+        {calendarView === "week" ? (
+          <div className="grid grid-cols-7 gap-1">
+            {planningDays.map((dayKey, index) => {
+              const dateObj = parseDateKey(dayKey);
+              const isSelected = dayKey === selectedDate;
+              const isToday = dayKey === todayKey;
+              const count = getPlansForDate(plans, dayKey).length;
+              return (
+                <button
+                  key={dayKey}
+                  type="button"
+                  onClick={() => setSelectedDate(dayKey)}
+                  aria-pressed={isSelected}
+                  aria-current={isToday ? "date" : undefined}
+                  aria-label={`${fullDateFormat.format(dateObj)}${count ? `, ${count} kế hoạch` : ""}`}
+                  className="u213-day"
+                >
+                  <span className="text-[11px]">{getWeekdayShort(dayKey)}</span>
+                  <span className="font-mono text-sm">{dateObj.getDate()}</span>
+                  {count > 0 && (
+                    <span
+                      className="u213-event"
+                      aria-hidden="true"
+                      style={{ animationDelay: `${0.15 + index * 0.09}s` }}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <p
+              className="text-center text-sm font-bold u213-ink"
+              aria-live="polite"
+            >
+              Tháng {monthGrid.month}, {monthGrid.year}
+            </p>
+            <div
+              className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold u213-muted"
+              aria-hidden="true"
+            >
+              {WEEKDAY_SHORT.map((label) => (
+                <span key={label}>{label}</span>
+              ))}
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {monthGrid.cells.map((dayKey, idx) => {
+                if (!dayKey) {
+                  return <span key={`empty-${idx}`} aria-hidden="true" />;
+                }
+                const dateObj = parseDateKey(dayKey);
+                const isSelected = dayKey === selectedDate;
+                const isToday = dayKey === todayKey;
+                const count = getPlansForDate(plans, dayKey).length;
+                return (
+                  <button
+                    key={dayKey}
+                    type="button"
+                    onClick={() => setSelectedDate(dayKey)}
+                    aria-pressed={isSelected}
+                    aria-current={isToday ? "date" : undefined}
+                    aria-label={`${fullDateFormat.format(dateObj)}${count ? `, ${count} kế hoạch` : ""}`}
+                    className={`flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-0.5 py-1 text-xs transition-colors ${
+                      isSelected
+                        ? "border-transparent bg-violet-600 font-bold text-white dark:bg-violet-400 dark:text-zinc-950"
+                        : isToday
+                          ? "border-violet-500/70 bg-violet-500/10 font-bold text-violet-700 dark:border-violet-400/70 dark:text-violet-300"
+                          : "u213-row u213-ink border-transparent hover:border-violet-500/50"
+                    }`}
                   >
-                    {count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                    <span className="font-mono leading-none">
+                      {dateObj.getDate()}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={`inline-flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold leading-none ${
+                        count === 0
+                          ? "opacity-0"
+                          : isSelected
+                            ? "bg-white/25 text-white dark:bg-zinc-950/20 dark:text-zinc-950"
+                            : "bg-violet-600 text-white dark:bg-violet-400 dark:text-zinc-950"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       <section
@@ -969,6 +1217,54 @@ export default function ScheduleTab({
                     <p className="break-words text-xs u213-muted">{item.note}</p>
                   )}
 
+                  {(item.subtasks?.length || 0) > 0 && (() => {
+                    const subtasks = item.subtasks;
+                    const doneSubtasks = subtasks.filter((s) => s.done).length;
+                    const subtaskPct = Math.round(
+                      (100 * doneSubtasks) / subtasks.length,
+                    );
+                    return (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-[11px] font-semibold u213-muted">
+                          <span>Tiến độ bước</span>
+                          <span className="font-mono">
+                            {doneSubtasks}/{subtasks.length} bước
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                          <div
+                            className="h-full rounded-full bg-violet-500 transition-all dark:bg-violet-400"
+                            style={{ width: `${subtaskPct}%` }}
+                          />
+                        </div>
+                        <ul className="space-y-1">
+                          {subtasks.map((step) => (
+                            <li key={step.id}>
+                              <label className="flex min-h-8 cursor-pointer items-center gap-2 text-xs">
+                                <NeonCheckbox
+                                  checked={step.done}
+                                  onChange={() =>
+                                    onToggleDeadlineSubtask?.(item.id, step.id)
+                                  }
+                                  label={`Đánh dấu bước ${step.text}`}
+                                />
+                                <span
+                                  className={`min-w-0 break-words ${
+                                    step.done
+                                      ? "u213-muted line-through"
+                                      : "u213-ink"
+                                  }`}
+                                >
+                                  {step.text}
+                                </span>
+                              </label>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {(deadlineFocusMinutes.get(item.id) || 0) > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-lg bg-violet-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-violet-700 dark:text-violet-300">
@@ -1101,7 +1397,9 @@ export default function ScheduleTab({
         <button
           type="button"
           disabled={exportableCount === 0}
-          onClick={() => downloadScheduleIcs(plans)}
+          onClick={() =>
+            downloadScheduleIcs(plans, undefined, reminderLeadMinutes)
+          }
           className="u213-control inline-flex min-h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-45"
         >
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1145,7 +1443,10 @@ export default function ScheduleTab({
   return (
     <div className="px-4 pb-6 pt-4">
       <ScheduleFeatureTabs
+        key={subTabTarget?.request}
+        initialTabKey={subTabTarget?.key}
         tabListLabel="Chế độ xem lịch trình"
+        paused={Boolean(modalState || deadlineModalState)}
         heading={
           <>
             <h1 className="u213-title">Kế hoạch &amp; Lịch trình</h1>

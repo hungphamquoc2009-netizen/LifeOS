@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Award,
   BarChart3,
   BookOpenCheck,
-  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Coffee,
   Dumbbell,
   Flag,
   Flame,
@@ -32,11 +34,17 @@ import {
   formatDateKey,
   formatDisplayDate,
   getLastNDaysKeys,
+  getLogicalDateKey,
   getWeekdayShort,
 } from "../utils/dateUtils.js";
 import { MIN_EARLY_COMPLETE_MINUTES } from "../utils/gameMath.js";
-import { computeWeeklySummary } from "../utils/weeklySummary.js";
+import { requestScreenWakeLock } from "../utils/wakeLock.js";
+import {
+  computeMonthlySummary,
+  computeWeeklySummary,
+} from "../utils/weeklySummary.js";
 import { getWorkoutHeatmap, getWorkoutRecords } from "../utils/workoutStats.js";
+import FlipFocusTimer from "./FlipFocusTimer.jsx";
 import Modal from "./Modal.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
 
@@ -68,18 +76,14 @@ function formatDuration(minutes) {
   return `${hours}g ${mins}p`;
 }
 
-function formatClockSeconds(ms, ceil = true) {
-  const totalSeconds = Math.max(
-    0,
-    ceil ? Math.ceil(ms / 1000) : Math.floor(ms / 1000),
-  );
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
-
 function formatMoney(value) {
   return `${Number(value || 0).toLocaleString("vi-VN")}₫`;
+}
+
+function shiftMonthKey(monthKey, delta) {
+  const [year, month] = monthKey.split("-").map(Number);
+  const d = new Date(year, month - 1 + delta, 1, 12);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
 function ExamTrendChart({ entries }) {
@@ -155,6 +159,7 @@ export default function TrainTab({
   onCancelTimer,
   onCompleteTimerEarly,
   onSetTimerConfig,
+  onExtendTimer,
   onSetTimerTag,
   onSetTimerMode,
   onSetTimerDeadline,
@@ -163,6 +168,7 @@ export default function TrainTab({
   onStartSleep,
   onEndSleep,
   onAddWorkout,
+  onSaveWorkout,
   onDeleteWorkout,
   onSaveExamLog,
   onDeleteExamLog,
@@ -175,15 +181,25 @@ export default function TrainTab({
   const [newTagName, setNewTagName] = useState("");
   const [newTagStat, setNewTagStat] = useState("INT");
   const [isEarlyModalOpen, setIsEarlyModalOpen] = useState(false);
+  const [breakTimer, setBreakTimer] = useState(null);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
 
   const [ambientMode, setAmbientMode] = useState("off");
   const [ambientVol, setAmbientVol] = useState(35);
+  const ambientVolumeRef = useRef(ambientVol);
   const prevTimerStatusRef = useRef(timer.status);
+  const previousCountdownEnd = useRef(null);
+  const [completedCountdown, setCompletedCountdown] = useState(null);
 
+  const [editingWorkout, setEditingWorkout] = useState(null);
   const [workoutName, setWorkoutName] = useState("");
   const [workoutValue, setWorkoutValue] = useState("");
   const [workoutUnit, setWorkoutUnit] = useState("cái");
   const [workoutError, setWorkoutError] = useState("");
+
+  const [summaryMode, setSummaryMode] = useState("week");
+  const [pickedMonthKey, setPickedMonthKey] = useState(null);
+  const selectedMonthKey = pickedMonthKey ?? todayKey.slice(0, 7);
 
   const [examSubjectFilter, setExamSubjectFilter] = useState("all");
   const [editingExamId, setEditingExamId] = useState(null);
@@ -200,22 +216,99 @@ export default function TrainTab({
   }, [timer.plannedMinutes]);
 
   const sleepingSince = state.profile?.sleepingSince;
+  const isBreakRunning = breakTimer?.status === "running";
+  const shouldKeepAwake = timer.status === "running" || isBreakRunning;
 
   useEffect(() => {
-    if (timer.status !== "running" && !sleepingSince) return undefined;
-    setNowMs(Date.now());
-    const id = setInterval(() => setNowMs(Date.now()), 250);
+    if (timer.status === "running") {
+      setBreakTimer(null);
+    }
+  }, [timer.status]);
+
+  useEffect(() => {
+    if (timer.status !== "running" && !sleepingSince && !isBreakRunning) {
+      return undefined;
+    }
+    const tick = () => {
+      const current = Date.now();
+      setNowMs(current);
+      setBreakTimer((prev) => {
+        if (!prev || prev.status !== "running") return prev;
+        if (current >= prev.targetEndTime) {
+          return {
+            ...prev,
+            status: "done",
+            targetEndTime: null,
+            remainingMs: 0,
+          };
+        }
+        return prev;
+      });
+    };
+    tick();
+    const id = setInterval(tick, 250);
     return () => clearInterval(id);
-  }, [timer.status, timer.targetEndTime, timer.startedAt, sleepingSince]);
+  }, [
+    timer.status,
+    timer.targetEndTime,
+    timer.startedAt,
+    sleepingSince,
+    isBreakRunning,
+    breakTimer?.targetEndTime,
+  ]);
+
+  useEffect(() => {
+    if (!shouldKeepAwake) {
+      setWakeLockActive(false);
+      return undefined;
+    }
+    let cancelled = false;
+    let currentLock = null;
+
+    const acquire = async () => {
+      const previous = currentLock;
+      currentLock = null;
+      if (previous) {
+        await previous.release?.().catch(() => {});
+      }
+      const lock = await requestScreenWakeLock().catch(() => null);
+      if (cancelled) {
+        await lock?.release?.().catch(() => {});
+        return;
+      }
+      currentLock = lock;
+      setWakeLockActive(Boolean(lock?.active));
+    };
+
+    const handleVisibility = () => {
+      if (!document.hidden && !cancelled) {
+        void acquire();
+      }
+    };
+
+    void acquire();
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibility);
+      setWakeLockActive(false);
+      if (currentLock) {
+        const toRelease = currentLock;
+        currentLock = null;
+        void toRelease.release?.().catch(() => {});
+      }
+    };
+  }, [shouldKeepAwake]);
 
   useEffect(() => {
     if (ambientMode === "off") {
       stopAmbientSound();
       return undefined;
     }
-    startAmbientSound(ambientMode, ambientVol / 100);
+    startAmbientSound(ambientMode, ambientVolumeRef.current / 100);
     return undefined;
-  }, [ambientMode, ambientVol]);
+  }, [ambientMode]);
 
   useEffect(() => {
     const prev = prevTimerStatusRef.current;
@@ -229,13 +322,56 @@ export default function TrainTab({
   useEffect(() => () => stopAmbientSound(), []);
 
   const isStopwatch = timer.mode === "stopwatch";
-  const remainingMs = remainingAt(timer, nowMs);
+  const isIdle = timer.status === "idle";
+  const { status: timerStatus, targetEndTime, plannedMinutes } = timer;
+  const {
+    dailyLogs,
+    settings: { resetHour },
+  } = state;
+
+  useLayoutEffect(() => {
+    const previousEnd = previousCountdownEnd.current;
+    previousCountdownEnd.current =
+      !isStopwatch && timerStatus === "running" ? targetEndTime : null;
+    if (!isIdle || isStopwatch) {
+      setCompletedCountdown(null);
+    } else if (previousEnd !== null) {
+      // The store saves natural countdown completions at the original deadline.
+      const end = new Date(previousEnd);
+      const day = getLogicalDateKey(end, resetHour);
+      const session = dailyLogs[day]?.focusSessions?.find(
+        (item) =>
+          item.isComplete &&
+          item.minutes === plannedMinutes &&
+          item.completedAt === end.toISOString(),
+      );
+      if (session) setCompletedCountdown(session);
+    }
+  }, [
+    dailyLogs,
+    isIdle,
+    isStopwatch,
+    plannedMinutes,
+    resetHour,
+    targetEndTime,
+    timerStatus,
+  ]);
+
+  const completion =
+    isIdle && !isStopwatch && completedCountdown?.minutes === plannedMinutes
+      ? completedCountdown.id
+      : null;
   const currentElapsedMs = elapsedAt(timer, nowMs);
   const plannedMs = Math.max(1, timer.plannedMinutes * 60000);
+  const remainingMs = Math.min(plannedMs, remainingAt(timer, nowMs));
   const elapsedMinutes = Math.max(0, Math.floor(currentElapsedMs / 60000));
-  const progress = isStopwatch
-    ? 1
-    : Math.max(0, Math.min(1, 1 - remainingMs / plannedMs));
+  const displaySeconds = isStopwatch
+    ? Math.floor(currentElapsedMs / 1000)
+    : completion === null
+      ? Math.ceil(remainingMs / 1000)
+      : 0;
+  const progress =
+    completion === null ? Math.min(1, remainingMs / plannedMs) : 0;
 
   const tags = state.tags || [];
   const activeTag = tags.find((tag) => tag.id === timer.tagId) || tags[0];
@@ -246,17 +382,16 @@ export default function TrainTab({
   const linkedDeadline = (state.deadlines || []).find(
     (item) => item.id === timer.deadlineId,
   );
-  const isIdle = timer.status === "idle";
-
-  const radius = 70;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = isStopwatch ? 0 : circumference * (1 - progress);
+  function setTimerMinutes(minutes) {
+    setCompletedCountdown(null);
+    void onSetTimerConfig(minutes);
+  }
 
   const applyCustomMinutes = (event) => {
     event.preventDefault();
     const mins = Number(customMinutes);
     if (!Number.isInteger(mins) || mins < 1 || mins > 180) return;
-    void onSetTimerConfig(mins);
+    setTimerMinutes(mins);
   };
 
   const submitTag = async (event) => {
@@ -277,6 +412,47 @@ export default function TrainTab({
     void onCompleteTimerEarly();
   };
 
+  const startBreak = (minutes) => {
+    const durationMs = minutes * 60000;
+    const now = Date.now();
+    setNowMs(now);
+    setBreakTimer({
+      durationMinutes: minutes,
+      status: "running",
+      targetEndTime: now + durationMs,
+      remainingMs: durationMs,
+    });
+  };
+
+  const toggleBreakPause = () => {
+    const now = Date.now();
+    setNowMs(now);
+    setBreakTimer((prev) => {
+      if (!prev || prev.status === "done") return prev;
+      if (prev.status === "running") {
+        return {
+          ...prev,
+          status: "paused",
+          targetEndTime: null,
+          remainingMs: Math.max(0, prev.targetEndTime - now),
+        };
+      }
+      return {
+        ...prev,
+        status: "running",
+        targetEndTime: now + prev.remainingMs,
+      };
+    });
+  };
+
+  const resetWorkoutForm = () => {
+    setEditingWorkout(null);
+    setWorkoutName("");
+    setWorkoutValue("");
+    setWorkoutUnit("cái");
+    setWorkoutError("");
+  };
+
   const submitWorkout = async (event) => {
     event.preventDefault();
     const numeric = Number(workoutValue);
@@ -290,15 +466,15 @@ export default function TrainTab({
       return;
     }
     setWorkoutError("");
-    const ok = await onAddWorkout({
+    const draft = {
       name: workoutName.trim(),
       value: numeric,
       unit: workoutUnit.trim(),
-    });
-    if (ok) {
-      setWorkoutName("");
-      setWorkoutValue("");
-    }
+    };
+    const ok = editingWorkout
+      ? await onSaveWorkout?.(editingWorkout.dayKey, editingWorkout.id, draft)
+      : await onAddWorkout(draft);
+    if (ok) resetWorkoutForm();
   };
 
   const resetExamForm = () => {
@@ -393,12 +569,87 @@ export default function TrainTab({
     () => computeWeeklySummary(state, todayKey),
     [state, todayKey],
   );
+  const monthlySummary = useMemo(
+    () => computeMonthlySummary(state, selectedMonthKey),
+    [state, selectedMonthKey],
+  );
+
+  const breakRemainingMs = breakTimer
+    ? breakTimer.status === "running"
+      ? Math.max(0, breakTimer.targetEndTime - nowMs)
+      : breakTimer.remainingMs
+    : 0;
+  const breakSeconds = Math.ceil(breakRemainingMs / 1000);
+  const breakMinStr = String(Math.floor(breakSeconds / 60)).padStart(2, "0");
+  const breakSecStr = String(breakSeconds % 60).padStart(2, "0");
 
   const sessionsToday = [...(todayLog.focusSessions || [])].reverse();
   const completeButtonLabel = isStopwatch ? "Lưu phiên" : "Hoàn thành sớm";
 
   const focusContent = (
     <div className="space-y-4 u213-section">
+      {breakTimer && (
+        <section
+          aria-label="Đồng hồ nghỉ ngắn"
+          className="u213-row space-y-2.5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-emerald-950 dark:border-emerald-400/35 dark:bg-emerald-500/15 dark:text-emerald-100"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-bold">
+              <Coffee
+                className="h-4 w-4 text-emerald-600 dark:text-emerald-300"
+                aria-hidden="true"
+              />
+              Nghỉ ngắn ({breakTimer.durationMinutes}p)
+            </span>
+            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+              {breakTimer.status === "done"
+                ? "Đã hết giờ nghỉ"
+                : breakTimer.status === "paused"
+                  ? "Đã tạm dừng"
+                  : "Đang nghỉ"}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <time
+              role="timer"
+              aria-label={`Thời gian nghỉ còn lại ${Math.floor(breakSeconds / 60)} phút ${breakSeconds % 60} giây`}
+              className="font-mono text-2xl font-extrabold tracking-tight"
+            >
+              {breakMinStr}:{breakSecStr}
+            </time>
+            <div className="flex items-center gap-1.5">
+              {breakTimer.status !== "done" && (
+                <button
+                  type="button"
+                  onClick={toggleBreakPause}
+                  className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-bold"
+                >
+                  {breakTimer.status === "running" ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                      Tạm dừng
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      Tiếp tục
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setBreakTimer(null)}
+                className="inline-flex min-h-8 items-center gap-1 rounded-xl bg-emerald-600 px-2.5 text-xs font-bold text-white hover:bg-emerald-500 dark:bg-emerald-500 dark:text-zinc-950"
+              >
+                <Square className="h-3 w-3" aria-hidden="true" />
+                Kết thúc nghỉ
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {isIdle && (
         <div
           role="group"
@@ -426,154 +677,150 @@ export default function TrainTab({
         </div>
       )}
 
-      <div className="flex flex-col items-center gap-3">
-        <div className="relative flex h-44 w-44 items-center justify-center">
-          <svg
-            className="h-full w-full -rotate-90"
-            viewBox="0 0 160 160"
-            aria-hidden="true"
-          >
-            <circle
-              cx="80"
-              cy="80"
-              r={radius}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="10"
-              className="text-zinc-200 dark:text-zinc-800"
-            />
-            <circle
-              cx="80"
-              cy="80"
-              r={radius}
-              fill="none"
-              stroke={activeTag?.color || "#8b5cf6"}
-              strokeWidth="10"
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
-            />
-          </svg>
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span
-              className="font-mono text-3xl font-extrabold u213-ink"
-              aria-live="off"
+      <FlipFocusTimer
+        seconds={displaySeconds}
+        progress={progress}
+        status={timerStatus}
+        isStopwatch={isStopwatch}
+        completion={completion}
+        sessionCount={sessionsToday.length}
+        onToggle={() => {
+          if (timerStatus === "running") {
+            onPauseTimer();
+          } else {
+            setBreakTimer(null);
+            onStartTimer();
+          }
+        }}
+        onReset={() => {
+          if (completion !== null) setCompletedCountdown(null);
+          else void onCancelTimer();
+        }}
+        onComplete={handleEarlyComplete}
+        context={
+          (activeTag || linkedDeadline) && (
+            <div className="u100-context">
+              {activeTag && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold u213-muted">
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: activeTag.color }}
+                    aria-hidden="true"
+                  />
+                  {activeTag.name}
+                </span>
+              )}
+              {linkedDeadline && (
+                <span className="max-w-full break-words text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                  {linkedDeadline.title}
+                </span>
+              )}
+            </div>
+          )
+        }
+        configuration={
+          !isStopwatch && (
+            <div className="u100-config space-y-2.5">
+              <div
+                className="u100-presets"
+                role="group"
+                aria-label="Thời lượng (phút)"
+              >
+                {isIdle &&
+                  PRESETS.map((minutes) => (
+                    <button
+                      key={minutes}
+                      type="button"
+                      aria-pressed={plannedMinutes === minutes}
+                      onClick={() => setTimerMinutes(minutes)}
+                    >
+                      {minutes}p
+                    </button>
+                  ))}
+                <button
+                  type="button"
+                  className="u100-more"
+                  onClick={() => onExtendTimer()}
+                  disabled={plannedMinutes >= 180}
+                >
+                  +1 phút
+                </button>
+              </div>
+              {isIdle && (
+                <form onSubmit={applyCustomMinutes} className="flex gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    max="180"
+                    step="1"
+                    aria-label="Số phút tùy chỉnh"
+                    value={customMinutes}
+                    onChange={(e) => setCustomMinutes(e.target.value)}
+                    className="u213-control min-w-0 flex-1 rounded-xl px-3 py-1.5 font-mono text-xs"
+                    placeholder="1–180 phút"
+                  />
+                  <button
+                    type="submit"
+                    className="u213-control rounded-xl px-3 text-xs font-bold"
+                  >
+                    Đặt
+                  </button>
+                </form>
+              )}
+            </div>
+          )
+        }
+      />
+
+      {wakeLockActive && (
+        <div className="flex justify-center">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+            <Sun className="h-3 w-3" aria-hidden="true" />
+            Đang giữ sáng màn hình
+          </span>
+        </div>
+      )}
+
+      {isIdle && !breakTimer && (
+        <div
+          role="group"
+          aria-label="Nghỉ ngắn"
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-xs transition-colors ${
+            completion !== null
+              ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-900 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-100"
+              : "u213-row"
+          }`}
+        >
+          <span className="font-semibold">
+            {completion !== null ? "Nghỉ ngắn sau phiên:" : "Nghỉ ngắn:"}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => startBreak(5)}
+              className={`min-h-8 rounded-xl px-3 font-mono text-xs font-bold ${
+                completion !== null
+                  ? "bg-emerald-600 text-white hover:bg-emerald-500 dark:bg-emerald-500 dark:text-zinc-950"
+                  : "u213-control"
+              }`}
             >
-              {isStopwatch
-                ? formatClockSeconds(currentElapsedMs, false)
-                : formatClockSeconds(remainingMs, true)}
+              5p
+            </button>
+            <span aria-hidden="true" className="u213-muted">
+              ·
             </span>
-            {activeTag && (
-              <span className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold u213-muted">
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: activeTag.color }}
-                  aria-hidden="true"
-                />
-                {activeTag.name}
-              </span>
-            )}
-            {linkedDeadline && (
-              <span className="mt-0.5 max-w-[130px] truncate text-[10px] font-semibold text-violet-700 dark:text-violet-300">
-                {linkedDeadline.title}
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={() => startBreak(10)}
+              className={`min-h-8 rounded-xl px-3 font-mono text-xs font-bold ${
+                completion !== null
+                  ? "bg-emerald-600 text-white hover:bg-emerald-500 dark:bg-emerald-500 dark:text-zinc-950"
+                  : "u213-control"
+              }`}
+            >
+              10p
+            </button>
           </div>
-        </div>
-
-        <div className="flex flex-wrap justify-center gap-2">
-          {isIdle && (
-            <button
-              type="button"
-              onClick={() => onStartTimer()}
-              className="u213-add px-5"
-            >
-              <Play className="h-4 w-4" aria-hidden="true" />
-              Bắt đầu
-            </button>
-          )}
-          {timer.status === "running" && (
-            <button
-              type="button"
-              onClick={() => onPauseTimer()}
-              className="u213-control inline-flex min-h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold"
-            >
-              <Pause className="h-4 w-4" aria-hidden="true" />
-              Tạm dừng
-            </button>
-          )}
-          {timer.status === "paused" && (
-            <button
-              type="button"
-              onClick={() => onStartTimer()}
-              className="u213-add px-4"
-            >
-              <Play className="h-4 w-4" aria-hidden="true" />
-              Tiếp tục
-            </button>
-          )}
-          {!isIdle && (
-            <>
-              <button
-                type="button"
-                onClick={handleEarlyComplete}
-                className="u213-control inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300"
-              >
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                {completeButtonLabel}
-              </button>
-              <button
-                type="button"
-                onClick={() => onCancelTimer()}
-                className="u213-control u213-delete inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-bold"
-              >
-                <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                Hủy
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {isIdle && !isStopwatch && (
-        <div className="space-y-2.5 border-t u213-divider pt-3">
-          <p className="text-xs font-bold u213-muted">Thời lượng (phút)</p>
-          <div className="grid grid-cols-4 gap-1.5">
-            {PRESETS.map((minutes) => (
-              <button
-                key={minutes}
-                type="button"
-                aria-pressed={timer.plannedMinutes === minutes}
-                onClick={() => onSetTimerConfig(minutes)}
-                className={`min-h-9 rounded-xl font-mono text-xs font-bold ${
-                  timer.plannedMinutes === minutes
-                    ? "bg-violet-600 text-white dark:bg-violet-500"
-                    : "u213-control"
-                }`}
-              >
-                {minutes}p
-              </button>
-            ))}
-          </div>
-          <form onSubmit={applyCustomMinutes} className="flex gap-2">
-            <input
-              type="number"
-              min="1"
-              max="180"
-              step="1"
-              aria-label="Số phút tùy chỉnh"
-              value={customMinutes}
-              onChange={(e) => setCustomMinutes(e.target.value)}
-              className="u213-control min-w-0 flex-1 rounded-xl px-3 py-1.5 font-mono text-xs"
-              placeholder="1–180 phút"
-            />
-            <button
-              type="submit"
-              className="u213-control rounded-xl px-3 text-xs font-bold"
-            >
-              Đặt
-            </button>
-          </form>
         </div>
       )}
 
@@ -634,6 +881,7 @@ export default function TrainTab({
               aria-label="Âm lượng âm thanh nền"
               onChange={(e) => {
                 const next = Number(e.target.value);
+                ambientVolumeRef.current = next;
                 setAmbientVol(next);
                 setAmbientVolume(next / 100);
               }}
@@ -851,6 +1099,20 @@ export default function TrainTab({
         </h2>
 
         <form onSubmit={submitWorkout} className="space-y-2">
+          {editingWorkout && (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-violet-700 dark:text-violet-300">
+                Đang sửa buổi tập
+              </span>
+              <button
+                type="button"
+                onClick={resetWorkoutForm}
+                className="font-semibold u213-muted underline"
+              >
+                Hủy sửa
+              </button>
+            </div>
+          )}
           <div className="flex flex-wrap gap-1.5">
             <input
               type="text"
@@ -884,7 +1146,7 @@ export default function TrainTab({
               onChange={(e) => setWorkoutUnit(e.target.value)}
               className="u213-control rounded-xl px-2 py-2 text-xs"
             >
-              {WORKOUT_UNITS.map((unit) => (
+              {[...new Set([...WORKOUT_UNITS, workoutUnit])].map((unit) => (
                 <option key={unit} value={unit}>
                   {unit}
                 </option>
@@ -892,7 +1154,7 @@ export default function TrainTab({
             </select>
             <button type="submit" className="u213-add min-h-9 px-3 text-xs">
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Ghi
+              {editingWorkout ? "Cập nhật" : "Ghi"}
             </button>
           </div>
           {workoutError && (
@@ -983,14 +1245,36 @@ export default function TrainTab({
                       <span className="min-w-0 truncate font-semibold u213-ink">
                         {item.name}
                       </span>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="font-mono u213-muted">
+                      <div className="flex shrink-0 items-center gap-1">
+                        <span className="mr-1 font-mono u213-muted">
                           {item.value} {item.unit}
                         </span>
                         <button
                           type="button"
+                          aria-label={`Sửa ${item.name}`}
+                          onClick={() => {
+                            setEditingWorkout({ dayKey: group.key, id: item.id });
+                            setWorkoutName(item.name);
+                            setWorkoutValue(String(item.value));
+                            setWorkoutUnit(item.unit);
+                            setWorkoutError("");
+                          }}
+                          className="u213-control inline-flex h-7 w-7 items-center justify-center rounded-lg"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           aria-label={`Xóa ${item.name}`}
-                          onClick={() => onDeleteWorkout(group.key, item.id)}
+                          onClick={() => {
+                            if (
+                              editingWorkout?.dayKey === group.key &&
+                              editingWorkout?.id === item.id
+                            ) {
+                              resetWorkoutForm();
+                            }
+                            onDeleteWorkout(group.key, item.id);
+                          }}
                           className="u213-control u213-delete inline-flex h-7 w-7 items-center justify-center rounded-lg"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -1215,101 +1499,239 @@ export default function TrainTab({
           (100 * weeklySummary.weeklyExpense) / weeklySummary.weeklyBudget,
         ),
       )
-    : 0;
+    : weeklySummary.weeklyExpense > 0
+      ? 100
+      : 0;
+
+  const [monthYear, monthNum] = selectedMonthKey.split("-");
+  const expenseDelta = monthlySummary.expenseDeltaPercent;
 
   const weeklyContent = (
     <div className="space-y-3 u213-section">
-      <p className="text-xs font-semibold u213-muted">
-        Tổng kết 7 ngày gần nhất
-      </p>
-
-      <div className="grid grid-cols-2 gap-2">
-        <div className="u213-row rounded-2xl border p-3">
-          <p className="text-[11px] font-bold u213-muted">Tập trung</p>
-          <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
-            {formatDuration(weeklySummary.focusMinutes)}
-          </p>
-          <p className="mt-0.5 truncate text-[11px] u213-muted">
-            Chăm nhất: {weeklySummary.topFocusTag || "Chưa có"}
-          </p>
-        </div>
-
-        <div className="u213-row rounded-2xl border p-3">
-          <p className="text-[11px] font-bold u213-muted">Giấc ngủ TB</p>
-          <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
-            {weeklySummary.avgSleepMinutes > 0
-              ? formatDuration(weeklySummary.avgSleepMinutes)
-              : "Chưa có"}
-          </p>
-          <p className="mt-0.5 text-[11px] u213-muted">Mỗi đêm có ghi nhận</p>
-        </div>
-
-        <div className="u213-row rounded-2xl border p-3">
-          <p className="text-[11px] font-bold u213-muted">Vận động</p>
-          <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
-            {weeklySummary.workoutCount} buổi
-          </p>
-          <p className="mt-0.5 text-[11px] u213-muted">
-            Điểm danh: {weeklySummary.checkInDays}/7 ngày
-          </p>
-        </div>
-
-        <div className="u213-row rounded-2xl border p-3">
-          <p className="text-[11px] font-bold u213-muted">Deadline xong</p>
-          <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
-            {weeklySummary.completedDeadlines} việc
-          </p>
-          <p className="mt-0.5 text-[11px] u213-muted">
-            Năng lượng TB:{" "}
-            {weeklySummary.avgEnergy > 0 ? `${weeklySummary.avgEnergy}/5` : "–"}
-          </p>
-        </div>
-      </div>
-
-      <div className="u213-row space-y-2 rounded-2xl border p-3">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span className="text-xs font-bold u213-ink">Chi tiêu tuần</span>
-          <span className="font-mono text-xs font-semibold u213-muted">
-            {formatMoney(weeklySummary.weeklyExpense)} /{" "}
-            {formatMoney(weeklySummary.weeklyBudget)}
-          </span>
-        </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-          <div
-            className={`h-full rounded-full transition-all ${
-              weeklySummary.weeklyExpense > weeklySummary.weeklyBudget
-                ? "bg-rose-500"
-                : budgetRatio >= 80
-                  ? "bg-amber-500"
-                  : "bg-emerald-500"
+      <div
+        role="group"
+        aria-label="Chế độ tổng kết"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border u213-divider p-1"
+      >
+        {[
+          ["week", "7 ngày"],
+          ["month", "Tháng"],
+        ].map(([modeKey, label]) => (
+          <button
+            key={modeKey}
+            type="button"
+            aria-pressed={summaryMode === modeKey}
+            onClick={() => setSummaryMode(modeKey)}
+            className={`min-h-8 rounded-xl text-xs font-bold ${
+              summaryMode === modeKey
+                ? "bg-violet-600 text-white dark:bg-violet-500"
+                : "u213-muted"
             }`}
-            style={{ width: `${budgetRatio}%` }}
-          />
-        </div>
-        {weeklySummary.weeklyIncome > 0 && (
-          <p className="text-xs text-emerald-700 dark:text-emerald-300">
-            Thu nhập tuần: +{formatMoney(weeklySummary.weeklyIncome)}
-          </p>
-        )}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      {weeklySummary.highlights?.length > 0 && (
-        <div className="u213-row space-y-1.5 rounded-2xl border p-3">
-          <p className="flex items-center gap-1.5 text-xs font-bold u213-ink">
-            <Sparkles className="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
-            Điểm sáng cuối ngày
+      {summaryMode === "week" ? (
+        <>
+          <p className="text-xs font-semibold u213-muted">
+            Tổng kết 7 ngày gần nhất
           </p>
-          <ul className="space-y-1 text-xs">
-            {weeklySummary.highlights.map((item) => (
-              <li key={item.dateKey} className="flex gap-2 u213-muted">
-                <span className="shrink-0 font-mono font-semibold">
-                  {formatDisplayDate(item.dateKey, true)}
-                </span>
-                <span className="min-w-0 break-words u213-ink">{item.text}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Tập trung</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {formatDuration(weeklySummary.focusMinutes)}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] u213-muted">
+                Chăm nhất: {weeklySummary.topFocusTag || "Chưa có"}
+              </p>
+            </div>
+
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Giấc ngủ TB</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {weeklySummary.avgSleepMinutes > 0
+                  ? formatDuration(weeklySummary.avgSleepMinutes)
+                  : "Chưa có"}
+              </p>
+              <p className="mt-0.5 text-[11px] u213-muted">Mỗi đêm có ghi nhận</p>
+            </div>
+
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Vận động</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {weeklySummary.workoutCount} buổi
+              </p>
+              <p className="mt-0.5 text-[11px] u213-muted">
+                Điểm danh: {weeklySummary.checkInDays}/7 ngày
+              </p>
+            </div>
+
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Deadline xong</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {weeklySummary.completedDeadlines} việc
+              </p>
+              <p className="mt-0.5 text-[11px] u213-muted">
+                Năng lượng TB:{" "}
+                {weeklySummary.avgEnergy > 0 ? `${weeklySummary.avgEnergy}/5` : "–"}
+              </p>
+            </div>
+          </div>
+
+          <div className="u213-row space-y-2 rounded-2xl border p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-xs font-bold u213-ink">Chi tiêu tuần</span>
+              <span className="font-mono text-xs font-semibold u213-muted">
+                {formatMoney(weeklySummary.weeklyExpense)} /{" "}
+                {formatMoney(weeklySummary.weeklyBudget)}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  weeklySummary.weeklyExpense > weeklySummary.weeklyBudget
+                    ? "bg-rose-500"
+                    : budgetRatio >= 80
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                }`}
+                style={{ width: `${budgetRatio}%` }}
+              />
+            </div>
+            {weeklySummary.weeklyIncome > 0 && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                Thu nhập tuần: +{formatMoney(weeklySummary.weeklyIncome)}
+              </p>
+            )}
+          </div>
+
+          {weeklySummary.highlights?.length > 0 && (
+            <div className="u213-row space-y-1.5 rounded-2xl border p-3">
+              <p className="flex items-center gap-1.5 text-xs font-bold u213-ink">
+                <Sparkles className="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
+                Điểm sáng cuối ngày
+              </p>
+              <ul className="space-y-1 text-xs">
+                {weeklySummary.highlights.map((item) => (
+                  <li key={item.dateKey} className="flex gap-2 u213-muted">
+                    <span className="shrink-0 font-mono font-semibold">
+                      {formatDisplayDate(item.dateKey, true)}
+                    </span>
+                    <span className="min-w-0 break-words u213-ink">{item.text}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-label="Tháng trước"
+              onClick={() =>
+                setPickedMonthKey(shiftMonthKey(selectedMonthKey, -1))
+              }
+              className="u213-control inline-flex h-8 w-8 items-center justify-center rounded-xl"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="font-mono text-xs font-bold u213-ink">
+              Tháng {monthNum}/{monthYear}
+            </span>
+            <button
+              type="button"
+              aria-label="Tháng sau"
+              onClick={() =>
+                setPickedMonthKey(shiftMonthKey(selectedMonthKey, 1))
+              }
+              className="u213-control inline-flex h-8 w-8 items-center justify-center rounded-xl"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Tập trung tháng</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {formatDuration(monthlySummary.focusMinutes)}
+              </p>
+              <p className="mt-0.5 truncate text-[11px] u213-muted">
+                Chăm nhất: {monthlySummary.topFocusTag || "Chưa có"}
+              </p>
+            </div>
+
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Giấc ngủ TB</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {monthlySummary.avgSleepMinutes > 0
+                  ? formatDuration(monthlySummary.avgSleepMinutes)
+                  : "Chưa có"}
+              </p>
+              <p className="mt-0.5 text-[11px] u213-muted">Mỗi đêm có ghi nhận</p>
+            </div>
+
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Vận động</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {monthlySummary.workoutCount} buổi
+              </p>
+              <p className="mt-0.5 text-[11px] u213-muted">
+                Điểm danh: {monthlySummary.checkInDays} ngày
+              </p>
+            </div>
+
+            <div className="u213-row rounded-2xl border p-3">
+              <p className="text-[11px] font-bold u213-muted">Deadline xong</p>
+              <p className="mt-1 font-mono text-lg font-extrabold u213-ink">
+                {monthlySummary.completedDeadlines} việc
+              </p>
+              <p className="mt-0.5 text-[11px] u213-muted">
+                Năng lượng TB:{" "}
+                {monthlySummary.avgEnergy > 0
+                  ? `${monthlySummary.avgEnergy}/5`
+                  : "–"}
+              </p>
+            </div>
+          </div>
+
+          <div className="u213-row space-y-1.5 rounded-2xl border p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-xs font-bold u213-ink">Chi tiêu tháng</span>
+              <span className="font-mono text-sm font-extrabold u213-ink">
+                {formatMoney(monthlySummary.monthlyExpense)}
+              </span>
+            </div>
+            {expenseDelta !== null ? (
+              <p
+                className={`text-xs font-semibold ${
+                  expenseDelta > 0
+                    ? "text-rose-600 dark:text-rose-300"
+                    : expenseDelta < 0
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "u213-muted"
+                }`}
+              >
+                {expenseDelta > 0 ? `+${expenseDelta}` : expenseDelta}% so với tháng trước
+              </p>
+            ) : (
+              <p className="text-xs u213-muted">
+                Chưa có chi tiêu tháng trước để so sánh
+              </p>
+            )}
+            {monthlySummary.monthlyIncome > 0 && (
+              <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                Thu nhập tháng: +{formatMoney(monthlySummary.monthlyIncome)}
+              </p>
+            )}
+          </div>
+        </>
       )}
     </div>
   );

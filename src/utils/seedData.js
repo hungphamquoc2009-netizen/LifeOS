@@ -161,6 +161,8 @@ export function createInitialState(todayKey) {
       theme: DEFAULT_THEME,
       resetHour: 4,
       soundEnabled: true,
+      notificationsEnabled: false,
+      reminderLeadMinutes: 15,
       minimumViableMode: false,
       waterGoal: 8,
       weeklyBudget: 500000,

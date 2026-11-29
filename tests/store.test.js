@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -7,11 +7,21 @@ import { fresh, transact, STORAGE_KEY } from "../src/store/storage.js";
 import { transition } from "../src/store/actions.js";
 import { parseBackup } from "../src/store/schema.js";
 import { elapsedAt, remainingAt } from "../src/store/focus.js";
-import { computeCategoryBreakdown } from "../src/utils/financeStats.js";
-import { hashVaultPin, verifyVaultPin } from "../src/utils/pinHash.js";
+import {
+  buildTransactionsCsv,
+  computeCategoryBreakdown,
+  computeMonthlyFinanceSummary,
+  downloadTransactionsCsv,
+} from "../src/utils/financeStats.js";
+import {
+  hashVaultPin,
+  isVaultUnlocked,
+  verifyVaultPin,
+} from "../src/utils/pinHash.js";
 import { getWorkoutHeatmap, getWorkoutRecords } from "../src/utils/workoutStats.js";
 import {
   buildScheduleIcs,
+  downloadScheduleIcs,
   getExportablePlans,
   getExportableSchedulePlans,
 } from "../src/utils/icsExport.js";
@@ -23,9 +33,59 @@ import {
   getChoreStatus,
 } from "../src/utils/scheduleUtils.js";
 import { formatDateKey, getLogicalDateKey } from "../src/utils/dateUtils.js";
-import { computeWeeklySummary } from "../src/utils/weeklySummary.js";
+import { computeMonthlySummary, computeWeeklySummary } from "../src/utils/weeklySummary.js";
+import { isWakeLockSupported, requestScreenWakeLock } from "../src/utils/wakeLock.js";
+import { getWeatherMiniSummary, isLessonImminentOrActive } from "../src/utils/homePriority.js";
+import {
+  buildDailyDigestBody,
+  buildTodayReminderPreview,
+  collectDueReminders,
+  getFocusCompletionBody,
+} from "../src/utils/notifications.js";
 
 const at = (day, hour = 12, min = 0) => +new Date(2026, 10, day, hour, min);
+
+test("Home prioritizes lessons from the lead boundary up to the end of class", () => {
+  const lessons = [{ startTime: "09:00", endTime: "09:45" }];
+  const nearLesson = (hour, minute, lead) =>
+    isLessonImminentOrActive(lessons, new Date(at(28, hour, minute)), lead);
+  assert.equal(nearLesson(8, 15), false);
+  assert.equal(nearLesson(8, 15, 45), true);
+  assert.equal(nearLesson(8, 30), true);
+  assert.equal(nearLesson(8, 40), true);
+  assert.equal(nearLesson(9, 0, 0), true);
+  assert.equal(nearLesson(9, 20), true);
+  assert.equal(nearLesson(9, 45), false);
+  assert.equal(nearLesson(10, 0), false);
+});
+
+test("Home ignores empty lessons and invalid time ranges", () => {
+  const now = new Date(at(28, 9));
+  const invalid = [
+    null,
+    { startTime: "08:60", endTime: "10:00" },
+    { startTime: "09:00", endTime: "24:30" },
+    { startTime: "09:10", endTime: "09:05" },
+    { startTime: "09:10" },
+  ];
+  assert.equal(isLessonImminentOrActive([], now), false);
+  assert.equal(isLessonImminentOrActive(invalid, now), false);
+  assert.equal(isLessonImminentOrActive([...invalid, { startTime: "09:00", endTime: "10:00" }], now), true);
+});
+
+test("Home weather summary shows the rounded temperature and the first rain window", () => {
+  assert.equal(getWeatherMiniSummary({ current: { temperature_2m: 23.8 } }), "24°C · Khô ráo");
+  assert.equal(getWeatherMiniSummary({ current: { temperature_2m: 0 } }), "0°C · Khô ráo");
+  assert.equal(getWeatherMiniSummary({ current: { temperature_2m: 22 } }, [
+    { start: "16:00", end: "18:00", probability: 60 },
+    { start: "20:00", end: "21:00", probability: 90 },
+  ]), "22°C · Mưa lúc 16:00–18:00");
+  assert.equal(getWeatherMiniSummary(null), null);
+  for (const temperature_2m of [undefined, null, NaN, Infinity, "22"]) {
+    assert.equal(getWeatherMiniSummary({ current: { temperature_2m } }), null);
+  }
+});
+
 function scenario(now = at(28), seed) {
   let tail = Promise.resolve();
   let raw = seed ? JSON.stringify(seed) : null;
@@ -601,6 +661,25 @@ test("timer display is derived from deadline, resume keeps remainder and early f
   await s.run("completeTimerEarly");
   assert.equal(s.read().dailyLogs["2026-11-28"].focusMinutes, 5);
 });
+test("adding a minute preserves elapsed time, survives pause, and respects the duration limit", async () => {
+  const s = scenario();
+  await s.run("startTimer", 178);
+  s.setTime(at(28, 12, 2));
+  await s.run("extendTimer");
+  assert.equal(remainingAt(s.read().timer, at(28, 12, 2)), 177 * 60000);
+  assert.equal(elapsedAt(s.read().timer, at(28, 12, 2)), 2 * 60000);
+  await s.run("pauseTimer");
+  await s.run("extendTimer");
+  await s.run("extendTimer");
+  assert.equal(s.read().timer.plannedMinutes, 180);
+  assert.equal(s.read().timer.remainingMs, 178 * 60000);
+  await s.run("cancelTimer");
+  await s.run("setTimerConfig", 25);
+  await s.run("setTimerMode", "stopwatch");
+  await s.run("extendTimer");
+  assert.equal(s.read().timer.plannedMinutes, 25);
+});
+
 test("invalid duration cannot start a timer", async () => {
   for (const value of [0, 181, 1.5, NaN]) {
     const s = scenario();
@@ -789,6 +868,7 @@ test("deadline edits preserve completion, reopening clears its timestamp and del
     note: "",
     completed: false,
     completedAt: null,
+    subtasks: [],
   });
   await s.run("toggleDeadline", id);
   await s.run("saveDeadline", id, {
@@ -1252,7 +1332,7 @@ test("invalid drafts are atomic and the same malformed fields are rejected on im
       "saveSchedulePlan",
       "schedulePlans",
       { title: "Học", date: day },
-      { repeat: "daily" },
+      { repeat: "yearly" },
       { completedDates: [day, day] },
       { completedDates: ["2026-02-30"] },
     ],
@@ -1345,13 +1425,16 @@ test("useLifeOSStore exposes the expansion actions alongside data and the focus 
     "completeTimerEarly",
     "saveDeadline",
     "toggleDeadline",
+    "toggleDeadlineSubtask",
     "deleteDeadline",
     "startSleep",
     "endSleep",
     "addWorkout",
+    "saveWorkout",
     "deleteWorkout",
     "updateSettings",
     "addTransaction",
+    "saveTransaction",
     "deleteTransaction",
     "saveDebt",
     "toggleDebtSettled",
@@ -1632,4 +1715,501 @@ test("examLogs, daily reflection, spaced review, finance category breakdown, deb
   assert.equal(s.read().prepLists.length, 0);
   await s.run("restoreDeletedItem", delPrep.notices[0].undo);
   assert.equal(s.read().prepLists.length, 1);
+});
+
+test("device reminder settings validate, normalize old backups, and collectDueReminders deduplicates", async () => {
+  const s = scenario(at(28, 7, 20));
+  await s.run("sync");
+  assert.equal(s.read().settings.notificationsEnabled, false);
+  assert.equal(s.read().settings.reminderLeadMinutes, 15);
+  assert.equal(
+    (await s.run("updateSettings", { notificationsEnabled: "yes" })).ok,
+    false,
+  );
+  assert.equal(
+    (await s.run("updateSettings", { reminderLeadMinutes: 180 })).ok,
+    false,
+  );
+  assert.equal(
+    (
+      await s.run("updateSettings", {
+        notificationsEnabled: true,
+        reminderLeadMinutes: 30,
+      })
+    ).ok,
+    true,
+  );
+  assert.equal(s.read().settings.notificationsEnabled, true);
+  assert.equal(s.read().settings.reminderLeadMinutes, 30);
+
+  const legacy = structuredClone(s.read());
+  delete legacy.settings.notificationsEnabled;
+  delete legacy.settings.reminderLeadMinutes;
+  const restored = parseBackup(JSON.stringify(legacy), "2026-11-28");
+  assert.equal(restored.settings.notificationsEnabled, false);
+  assert.equal(restored.settings.reminderLeadMinutes, 15);
+
+  await s.run("saveSchedulePlan", null, {
+    title: "Họp nhóm",
+    date: "2026-11-28",
+    startTime: "07:45",
+  });
+  await s.run("saveDeadline", null, {
+    title: "Nộp báo cáo",
+    dueDate: "2026-11-28",
+  });
+  await s.run("saveChore", null, {
+    title: "Dọn bàn",
+    intervalDays: 3,
+  });
+  await s.run("saveBirthday", null, {
+    name: "Minh",
+    month: 11,
+    day: 28,
+  });
+
+  // 2026-11-28 is Saturday (TIMETABLE_DAYS[(6 + 6) % 7] === "sat", sample lesson at 08:00)
+  const atMorning = at(28, 7, 35);
+  const due = collectDueReminders(s.read(), atMorning, new Set());
+  assert.ok(due.some((r) => r.key.startsWith("lesson:2026-11-28:")));
+  assert.ok(due.some((r) => r.key.startsWith("plan:2026-11-28:")));
+  assert.ok(due.some((r) => r.key === "deadlines:2026-11-28"));
+  assert.ok(due.some((r) => r.key === "chores:2026-11-28"));
+  assert.ok(due.some((r) => r.key.startsWith("birthday:2026-11-28:")));
+
+  const delivered = new Set(due.map((r) => r.key));
+  assert.deepEqual(collectDueReminders(s.read(), atMorning, delivered), []);
+
+  const bedtimeDue = collectDueReminders(s.read(), at(28, 22, 5), delivered);
+  assert.ok(bedtimeDue.some((r) => r.key === "bedtime:2026-11-28"));
+
+  const preview = buildTodayReminderPreview(s.read(), atMorning);
+  const digest = buildDailyDigestBody(preview);
+  assert.ok(digest.includes("1 deadline"));
+  assert.ok(digest.includes("1 kế hoạch"));
+  assert.ok(digest.includes("1 tiết học"));
+  assert.ok(digest.includes("1 việc định kỳ"));
+  assert.ok(digest.includes("1 sinh nhật"));
+});
+
+test("daily deadline and chore reminders stay deduplicated as items are completed", async () => {
+  const now = at(28, 3, 30);
+  const s = scenario(now);
+  await s.run("updateSettings", { notificationsEnabled: true });
+  const deadline = await s.run("saveDeadline", null, {
+    title: "Nộp báo cáo",
+    dueDate: "2026-11-27",
+  });
+  await s.run("saveDeadline", null, {
+    title: "Nộp đề cương",
+    dueDate: "2026-11-27",
+  });
+  const chore = await s.run("saveChore", null, {
+    title: "Dọn bàn",
+    intervalDays: 2,
+  });
+  await s.run("saveChore", null, { title: "Giặt đồ", intervalDays: 2 });
+
+  const groupKeys = (time, deliveredKeys) =>
+    collectDueReminders(s.read(), time, deliveredKeys)
+      .map(({ key }) => key)
+      .filter((key) => /^(deadlines|chores):/.test(key));
+  const keys = groupKeys(now);
+  assert.deepEqual(keys, ["deadlines:2026-11-27", "chores:2026-11-28"]);
+
+  await s.run("toggleDeadline", deadline.id);
+  await s.run("markChoreDone", chore.id);
+  assert.deepEqual(groupKeys(now), keys);
+  assert.deepEqual(groupKeys(now, new Set(keys)), []);
+  assert.deepEqual(groupKeys(now, new Set(keys.map((key) => `${key}:2`))), []);
+  assert.deepEqual(groupKeys(at(28, 4), new Set(keys)), ["deadlines:2026-11-28"]);
+  assert.deepEqual(groupKeys(at(29, 4), new Set(keys)), [
+    "deadlines:2026-11-29",
+    "chores:2026-11-29",
+  ]);
+});
+
+test.each([
+  [0, 0, "00:05"],
+  [1, 15, "01:30"],
+  [3, 50, "03:55"],
+])("timed plans follow the calendar date at %i:%i before reset", async (hour, minute, startTime) => {
+  const now = at(28, hour, minute);
+  const s = scenario(now);
+  await s.run("updateSettings", { notificationsEnabled: true, resetHour: 4 });
+  await s.run("saveSchedulePlan", null, {
+    title: "Kế hoạch có giờ hôm qua",
+    date: "2026-11-27",
+    startTime,
+  });
+  const todayPlan = await s.run("saveSchedulePlan", null, {
+    title: "Kế hoạch có giờ hôm nay",
+    date: "2026-11-28",
+    startTime,
+    repeat: "weekly",
+  });
+  await s.run("saveSchedulePlan", null, {
+    title: "Kế hoạch cả ngày theo ngày logic",
+    date: "2026-11-27",
+  });
+
+  const duePlans = () => collectDueReminders(s.read(), now).filter(
+    ({ key }) => key.startsWith("plan:"),
+  );
+  const previewTitles = () => buildTodayReminderPreview(s.read(), now)
+    .plans.map(({ title }) => title);
+  assert.deepEqual(duePlans().map(({ key, body }) => ({ key, body })), [{
+    key: `plan:2026-11-28:${todayPlan.id}:${startTime}`,
+    body: `Kế hoạch có giờ hôm nay · ${startTime}`,
+  }]);
+  assert.deepEqual(previewTitles(), [
+    "Kế hoạch có giờ hôm nay",
+    "Kế hoạch cả ngày theo ngày logic",
+  ]);
+
+  await s.run("toggleSchedulePlan", todayPlan.id, "2026-11-28");
+  assert.deepEqual(duePlans(), []);
+  assert.deepEqual(previewTitles(), ["Kế hoạch cả ngày theo ngày logic"]);
+});
+
+test("a saved Vault PIN change invalidates the previous unlocked hash", async () => {
+  const s = scenario();
+  await s.run("sync");
+  assert.equal(isVaultUnlocked(s.read().settings.vaultPinHash, null), true);
+
+  const previous = await hashVaultPin("1234");
+  await s.run("updateSettings", { vaultPinHash: previous });
+  assert.equal(isVaultUnlocked(s.read().settings.vaultPinHash, null), false);
+  assert.equal(isVaultUnlocked(s.read().settings.vaultPinHash, previous), true);
+
+  const next = await hashVaultPin("5678");
+  await s.run("updateSettings", { vaultPinHash: next });
+  assert.equal(isVaultUnlocked(s.read().settings.vaultPinHash, previous), false);
+  assert.equal(isVaultUnlocked(s.read().settings.vaultPinHash, next), true);
+  assert.equal(await verifyVaultPin("1234", next), false);
+  assert.equal(await verifyVaultPin("5678", next), true);
+});
+
+test("spaced review creation rejects a duplicate first review for the same title and date", async () => {
+  const s = scenario();
+  const [first, duplicate] = await Promise.all([
+    s.run("createSpacedReviewPlans", "Giải tích", "2026-11-28"),
+    s.run("createSpacedReviewPlans", "  Giải tích  ", "2026-11-28"),
+  ]);
+  assert.equal(first.ok, true);
+  assert.equal(duplicate.ok, false);
+  assert.equal(duplicate.notices[0].message, "Lịch ôn cho mục này đã tồn tại.");
+  assert.equal(s.read().schedulePlans.length, 4);
+  assert.equal(
+    (await s.run("createSpacedReviewPlans", "Giải tích", "2026-11-29")).ok,
+    true,
+  );
+  assert.equal(
+    (await s.run("createSpacedReviewPlans", "Đại số", "2026-11-28")).ok,
+    true,
+  );
+  assert.equal(s.read().schedulePlans.length, 12);
+});
+
+test("deleting a deadline detaches the current focus timer and preserves its time", async () => {
+  const s = scenario();
+  const linked = await s.run("saveDeadline", null, {
+    title: "Deadline được gắn",
+    dueDate: "2026-11-29",
+  });
+  const other = await s.run("saveDeadline", null, {
+    title: "Deadline khác",
+    dueDate: "2026-11-29",
+  });
+  await s.run("setTimerDeadline", linked.id);
+  await s.run("startTimer", 5);
+  const target = s.read().timer.targetEndTime;
+  await s.run("deleteDeadline", other.id);
+  assert.equal(s.read().timer.deadlineId, linked.id);
+  await s.run("deleteDeadline", linked.id);
+  assert.equal(s.read().timer.deadlineId, null);
+  assert.equal(s.read().timer.status, "running");
+  assert.equal(s.read().timer.targetEndTime, target);
+  s.setTime(target);
+  await s.run("sync");
+  const [session] = s.read().dailyLogs["2026-11-28"].focusSessions;
+  assert.equal(session.minutes, 5);
+  assert.equal(session.deadlineId, undefined);
+});
+
+test("the focus notification selects the completion notice on day rollover", async () => {
+  const s = scenario(at(27, 3, 55));
+  await s.run("toggleHabit", "habit-walk", true);
+  s.setTime(at(28, 3, 58));
+  await s.run("startTimer", 5);
+  s.setTime(at(28, 4, 3));
+  const result = await s.run("sync");
+  assert.equal(result.sound, "timer");
+  assert.match(result.notices[0].message, /^Chuỗi/);
+  assert.equal(getFocusCompletionBody(result.notices), "Hoàn thành 5 phút tập trung.");
+  const unrelated = { message: "Đã đồng bộ." };
+  assert.equal(
+    getFocusCompletionBody([...result.notices, unrelated]),
+    "Hoàn thành 5 phút tập trung.",
+  );
+  assert.equal(getFocusCompletionBody([unrelated]), unrelated.message);
+  assert.equal(getFocusCompletionBody([]), "Đã hoàn thành phiên tập trung trên LifeOS.");
+});
+
+test("transaction edits preserve identity and creation time across calendar days", async () => {
+  const s = scenario(at(28, 1));
+  const { id } = await s.run("saveTransaction", null, {
+    title: "Sách", type: "expense", category: "study", amount: 50, dateKey: null,
+  });
+  const [original] = s.read().transactions;
+  assert.equal(original.dateKey, "2026-11-28");
+  assert.equal(original.createdAt, new Date(at(28, 1)).toISOString());
+  s.setTime(at(29));
+  const changes = {
+    title: "Hoàn tiền", type: "income", category: "other", amount: 40, dateKey: "2026-11-27",
+  };
+  const edited = await s.run("saveTransaction", id, { ...changes, createdAt: "ignored" });
+  assert.equal(edited.sound, "tick");
+  assert.equal(edited.notices.at(-1).message, "Đã cập nhật giao dịch.");
+  await s.run("saveTransaction", id, { amount: 45 });
+  assert.equal((await s.run("saveTransaction", id, { amount: 0 })).ok, false);
+  assert.equal((await s.run("saveTransaction", "missing", changes)).ok, false);
+  assert.deepEqual(s.read().transactions, [{ ...original, ...changes, amount: 45 }]);
+});
+
+test("workouts can be added and edited on an explicit date without moving the entry", async () => {
+  const s = scenario();
+  const day = "2026-11-25";
+  const draft = { name: "Chạy", value: 5, unit: "km" };
+  const { id } = await s.run("saveWorkout", day, null, draft);
+  const loggedAt = new Date(at(28)).toISOString();
+  s.setTime(at(29));
+  const edited = await s.run("saveWorkout", day, id, {
+    name: "Bơi", value: 10, unit: "vòng", loggedAt: "ignored",
+  });
+  assert.equal(edited.sound, "tick");
+  assert.equal(edited.notices.at(-1).message, "Đã cập nhật buổi tập.");
+  assert.deepEqual(s.read().dailyLogs[day].workouts, [
+    { id, name: "Bơi", value: 10, unit: "vòng", loggedAt },
+  ]);
+  const writes = s.writes();
+  assert.equal((await s.run("saveWorkout", "2026-11-26", id, draft)).ok, false);
+  assert.equal((await s.run("saveWorkout", "2026-11-26", null, { ...draft, value: 0 })).ok, false);
+  assert.equal((await s.run("saveWorkout", "2026-02-30", null, draft)).ok, false);
+  assert.equal(s.writes(), writes);
+  const record = await s.run("saveWorkout", day, null, { name: "Bơi", unit: "vòng", value: 11 });
+  assert.equal(record.notices.at(-1).message, "Kỷ lục mới! Bơi: 11 vòng");
+});
+
+test("subtasks have stable per-deadline IDs, toggle independently and survive backup migration", async () => {
+  const s = scenario();
+  const draft = { title: "Nộp bài", dueDate: "2026-11-29" };
+  const { id } = await s.run("saveDeadline", null, { ...draft, subtasks: [
+    { id: "prototype", text: "  Soạn bài " }, { id: "send", text: "Gửi", done: true },
+  ] });
+  const second = await s.run("saveDeadline", null, { ...draft, subtasks: [
+    { id: "send", text: "Gửi bản in" },
+  ] });
+  const toggled = await s.run("toggleDeadlineSubtask", id, "send");
+  assert.equal(toggled.sound, "tick");
+  await s.run("saveDeadline", id, { title: "Nộp sớm" });
+  const [first, other] = s.read().deadlines;
+  assert.deepEqual(first.subtasks, [
+    { id: id + "-st-1", text: "Soạn bài", done: false },
+    { id: "send", text: "Gửi", done: false },
+  ]);
+  assert.equal(first.completed, false);
+  await s.run("toggleDeadlineSubtask", second.id, "send");
+  assert.equal(s.read().deadlines[1].subtasks[0].done, true);
+  assert.deepEqual(s.read().deadlines[0], first);
+  const backup = s.read();
+  const parse = () => parseBackup(JSON.stringify(backup), "2026-11-28");
+  assert.deepEqual(parse().deadlines, backup.deadlines);
+  const writes = s.writes();
+  for (const subtasks of [null, [null], [other.subtasks[0], other.subtasks[0]],
+    [{ id: "a", text: " ", done: true }], [{ id: "a", text: "A", done: 1 }]]) {
+    assert.equal((await s.run("saveDeadline", id, { subtasks })).ok, false);
+    backup.deadlines[0].subtasks = subtasks;
+    assert.throws(parse, /subtasks/);
+  }
+  assert.equal(s.writes(), writes);
+  for (const entry of backup.deadlines) delete entry.subtasks;
+  const migrated = parse().deadlines;
+  assert.deepEqual(migrated.map((entry) => entry.subtasks), [[], []]);
+  assert.notEqual(migrated[0].subtasks, migrated[1].subtasks);
+});
+
+test("daily plans recur from the start date and toggle each occurrence independently", async () => {
+  const s = scenario();
+  const { id } = await s.run("saveSchedulePlan", null, {
+    title: "Đi bộ", date: "2026-11-27", repeat: "daily",
+  });
+  await s.run("toggleSchedulePlan", id);
+  await s.run("toggleSchedulePlan", id, "2026-12-01");
+  await s.run("toggleSchedulePlan", id);
+  const [plan] = s.read().schedulePlans;
+  assert.deepEqual(plan.completedDates, ["2026-12-01"]);
+  assert.equal(plan.completed, false);
+  for (const day of [plan.date, "2026-11-28", "2027-01-01"]) assert.ok(occursOnDate(plan, day));
+  for (const day of ["2026-11-26", "2026-11-31"]) assert.equal(occursOnDate(plan, day), false);
+  assert.ok(isPlanCompletedOn(plan, "2026-12-01"));
+  assert.equal(isPlanCompletedOn(plan, "2026-11-28"), false);
+});
+
+test("daily calendar exports include an escaped display alarm only for timed events", () => {
+  const now = new Date(at(28));
+  const plan = { id: "daily", title: "A,B;C\nD", date: "2026-11-01", repeat: "daily", completed: true };
+  const timed = { ...plan, startTime: "09:00" };
+  assert.deepEqual(getExportablePlans([timed], now), [timed]);
+  for (const [lead, trigger] of [[undefined, "-PT15M"], [7, "-PT7M"], [0, "PT0M"]]) {
+    const ics = buildScheduleIcs([timed], now, lead);
+    assert.ok(ics.includes("RRULE:FREQ=DAILY\r\n"));
+    assert.ok(ics.includes([
+      "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Nhắc việc: A\\,B\\;C\\nD",
+      "TRIGGER:" + trigger, "END:VALARM", "END:VEVENT",
+    ].join("\r\n")));
+  }
+  assert.ok(!buildScheduleIcs([plan], now).includes("VALARM"));
+  for (const invalid of [-1, 1.5, "15", null]) {
+    assert.ok(!buildScheduleIcs([timed], now, invalid).includes("VALARM"));
+  }
+});
+
+test("monthly finance compares January to December and ranks only expense categories", () => {
+  const transactions = [
+    { dateKey: "2025-12-31", type: "expense", amount: 60, category: "other" },
+    { dateKey: "2025-12-01", type: "income", amount: 10, category: "other" },
+    { dateKey: "2026-01-01", type: "expense", amount: 20, category: "study" },
+    { dateKey: "2026-01-02", type: "expense", amount: 20, category: "bills" },
+    { dateKey: "2026-01-31", type: "expense", amount: 40, category: "bills" },
+    { dateKey: "2026-01-31", type: "income", amount: 110, category: "other" },
+    { dateKey: "2026-02-01", type: "income", amount: 999, category: "other" },
+  ];
+  assert.deepEqual(computeMonthlyFinanceSummary(transactions, "2026-01"), {
+    monthKey: "2026-01", prevMonthKey: "2025-12", expense: 80, income: 110,
+    prevExpense: 60, expenseDeltaPercent: 33, categories: [
+      { category: "bills", label: "Hóa đơn", amount: 60, percent: 75 },
+      { category: "study", label: "Học tập", amount: 20, percent: 25 },
+    ],
+  });
+  assert.equal(computeMonthlyFinanceSummary(transactions, "2026-02").expenseDeltaPercent, -100);
+  assert.equal(computeMonthlyFinanceSummary(transactions, "2025-12").expenseDeltaPercent, null);
+  assert.equal(computeMonthlyFinanceSummary().monthKey, formatDateKey(new Date()).slice(0, 7));
+});
+
+test("CSV filters and sorts a copy, preserves Vietnamese and quotes multiline fields", () => {
+  const tx = {
+    dateKey: "2026-11-01", createdAt: new Date(at(28)).toISOString(), type: "expense",
+    category: "study", title: 'Bút, "vở"\r\ngiấy', amount: 50,
+  };
+  const income = { ...tx, type: "income", category: "other", title: "Lương", amount: 300 };
+  const transactions = [tx, { ...tx, dateKey: "2026-10-31" },
+    { ...income, createdAt: new Date(at(29)).toISOString() }, { ...income, dateKey: "2026-11-30" }];
+  const original = structuredClone(transactions);
+  const header = "\uFEFFNgày,Loại,Danh mục,Nội dung,Số tiền (VNĐ)";
+  const november = [header, "2026-11-30,Thu,Khác,Lương,300", "2026-11-01,Thu,Khác,Lương,300",
+    '2026-11-01,Chi,Học tập,"Bút, ""vở""\r\ngiấy",50'].join("\r\n");
+  assert.equal(buildTransactionsCsv(transactions, "2026-11"), november);
+  assert.equal(buildTransactionsCsv(transactions), november + '\r\n2026-10-31,Chi,Học tập,"Bút, ""vở""\r\ngiấy",50');
+  assert.equal(buildTransactionsCsv([], "2026-12"), header);
+  assert.deepEqual(transactions, original);
+});
+
+test("monthly summary uses log keys and counts deadlines by their local completion date", () => {
+  const start = new Date(2026, 0, 1, 0, 15).toISOString();
+  const nextMonth = new Date(2026, 1, 1, 0, 15).toISOString();
+  const state = {
+    dailyLogs: {
+      "2025-12-31": { focusMinutes: 400, sleepMinutes: 10, checkedInAt: start },
+      "2026-01-01": { focusMinutes: 25, focusByTag: { retired: 25 }, sleepMinutes: 455,
+        checkedInAt: start, workouts: [{}], reflection: { energy: 4 },
+        focusSessions: [{ tagId: "retired", tagName: "Ôn thi" }] },
+      "2026-01-20": { sleepMinutes: 0 },
+      "2026-01-31": { focusMinutes: 15, focusByTag: { math: 15 }, sleepMinutes: 400,
+        checkedInAt: nextMonth, workouts: [{}, {}], reflection: { energy: 3 } },
+      "2026-02-01": { focusMinutes: 100, reflection: { energy: 1 } },
+    },
+    deadlines: [
+      { completed: true, completedAt: start, dueDate: "2025-12-31" },
+      { completed: true, completedAt: nextMonth, dueDate: "2026-01-31" },
+      { completed: false, completedAt: null },
+    ],
+    transactions: [
+      { type: "expense", dateKey: "2025-12-31", amount: 80 },
+      { type: "expense", dateKey: "2026-01-31", amount: 40 },
+      { type: "income", dateKey: "2026-01-01", amount: 90 },
+    ],
+  };
+  assert.deepEqual(computeMonthlySummary(state, "2026-01"), {
+    monthKey: "2026-01", prevMonthKey: "2025-12", focusMinutes: 40, topFocusTag: "Ôn thi",
+    avgSleepMinutes: 428, workoutCount: 3, checkInDays: 2, completedDeadlines: 1,
+    avgEnergy: 3.5, monthlyExpense: 40, monthlyIncome: 90, prevMonthlyExpense: 80, expenseDeltaPercent: -50,
+  });
+  assert.deepEqual(computeMonthlySummary(state, "2026-04"), {
+    monthKey: "2026-04", prevMonthKey: "2026-03", focusMinutes: 0, topFocusTag: null,
+    avgSleepMinutes: 0, workoutCount: 0, checkInDays: 0, completedDeadlines: 0,
+    avgEnergy: 0, monthlyExpense: 0, monthlyIncome: 0, prevMonthlyExpense: 0, expenseDeltaPercent: null,
+  });
+});
+
+test("offline downloads use the selected CSV month and calendar reminder", async () => {
+  const anchor = { click: vi.fn() };
+  const createObjectURL = vi.fn(() => "blob:export");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("document", { createElement: () => anchor });
+  vi.stubGlobal("URL", { createObjectURL, revokeObjectURL });
+  try {
+    downloadTransactionsCsv([], "2026-01");
+    const csv = createObjectURL.mock.calls[0][0];
+    assert.equal(csv.type, "text/csv;charset=utf-8");
+    assert.deepEqual(new Uint8Array(await csv.arrayBuffer()), new TextEncoder().encode(buildTransactionsCsv([])));
+    assert.equal(anchor.download, "lifeos-chi-tieu-2026-01.csv");
+    const plan = { id: "a", title: "Đi bộ", date: "2026-01-01", repeat: "daily", startTime: "09:00" };
+    downloadScheduleIcs([plan], "lich.ics", 3);
+    assert.ok((await createObjectURL.mock.calls[1][0].text()).includes("TRIGGER:-PT3M\r\n"));
+    assert.equal(anchor.download, "lich.ics");
+    assert.equal(anchor.href, "blob:export");
+    assert.equal(anchor.click.mock.calls.length, 2);
+    assert.deepEqual(revokeObjectURL.mock.calls, [["blob:export"], ["blob:export"]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("screen wake lock degrades gracefully and tracks explicit or automatic release", async () => {
+  const request = vi.fn();
+  try {
+    for (const browser of [undefined, {}, { wakeLock: {} }]) {
+      vi.stubGlobal("navigator", browser);
+      assert.equal(isWakeLockSupported(), false);
+      const lock = await requestScreenWakeLock();
+      assert.equal(lock.active, false);
+      await lock.release();
+    }
+    vi.stubGlobal("navigator", { wakeLock: { request } });
+    assert.equal(isWakeLockSupported(), true);
+    request.mockRejectedValueOnce(new Error("Denied"));
+    const denied = await requestScreenWakeLock();
+    assert.equal(denied.active, false);
+    await denied.release();
+
+    const sentinel = { released: false, release: vi.fn().mockRejectedValueOnce(new Error("Busy")) };
+    request.mockResolvedValue(sentinel);
+    const lock = await requestScreenWakeLock();
+    assert.ok(lock.active);
+    await lock.release();
+    assert.ok(lock.active);
+    await lock.release();
+    await lock.release();
+    assert.equal(lock.active, false);
+    assert.equal(sentinel.release.mock.calls.length, 2);
+    const automatic = await requestScreenWakeLock();
+    sentinel.released = true;
+    assert.equal(automatic.active, false);
+    await automatic.release();
+    assert.equal(sentinel.release.mock.calls.length, 2);
+    assert.deepEqual(request.mock.calls, [["screen"], ["screen"], ["screen"]]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

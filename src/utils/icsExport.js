@@ -1,4 +1,5 @@
 import { addDaysToKey, formatDateKey } from "./dateUtils.js";
+import { isRecurringFrequency } from "./scheduleUtils.js";
 
 function escapeIcsText(value = "") {
   return String(value)
@@ -49,7 +50,7 @@ export function getExportablePlans(plans, now = new Date()) {
   const today = formatDateKey(now);
   const clock = now.toTimeString().slice(0, 5);
   return plans.filter((plan) => {
-    if (plan.repeat === "weekly" || plan.repeat === "monthly") return true;
+    if (isRecurringFrequency(plan.repeat)) return true;
     if (plan.completed) return false;
     const { endDate, endTime } = resolveEndSchedule(plan);
     return endDate > today || (endDate === today && (!endTime || endTime > clock));
@@ -58,7 +59,11 @@ export function getExportablePlans(plans, now = new Date()) {
 
 export const getExportableSchedulePlans = getExportablePlans;
 
-export function buildScheduleIcs(plans, now = new Date()) {
+export function buildScheduleIcs(
+  plans,
+  now = new Date(),
+  reminderLeadMinutes = 15,
+) {
   const stamp = formatIcsTimestamp(now);
   const lines = [
     "BEGIN:VCALENDAR",
@@ -85,7 +90,7 @@ export function buildScheduleIcs(plans, now = new Date()) {
       lines.push(`DTEND;VALUE=DATE:${nextDateDigits}`);
     }
 
-    if (plan.repeat === "weekly" || plan.repeat === "monthly")
+    if (isRecurringFrequency(plan.repeat))
       lines.push(`RRULE:FREQ=${plan.repeat.toUpperCase()}`);
     lines.push(`SUMMARY:${escapeIcsText(plan.title)}`);
     if (plan.location) {
@@ -94,6 +99,15 @@ export function buildScheduleIcs(plans, now = new Date()) {
     if (plan.note) {
       lines.push(`DESCRIPTION:${escapeIcsText(plan.note)}`);
     }
+    if (plan.startTime && Number.isInteger(reminderLeadMinutes) && reminderLeadMinutes >= 0) {
+      lines.push(
+        "BEGIN:VALARM",
+        "ACTION:DISPLAY",
+        `DESCRIPTION:Nhắc việc: ${escapeIcsText(plan.title)}`,
+        `TRIGGER:${reminderLeadMinutes === 0 ? "PT0M" : `-PT${reminderLeadMinutes}M`}`,
+        "END:VALARM",
+      );
+    }
     lines.push("END:VEVENT");
   }
 
@@ -101,8 +115,12 @@ export function buildScheduleIcs(plans, now = new Date()) {
   return `${lines.map(foldLine).join("\r\n")}\r\n`;
 }
 
-export function downloadScheduleIcs(plans, filename = "lifeos-lich-trinh.ics") {
-  const content = buildScheduleIcs(plans);
+export function downloadScheduleIcs(
+  plans,
+  filename = "lifeos-lich-trinh.ics",
+  reminderLeadMinutes = 15,
+) {
+  const content = buildScheduleIcs(plans, new Date(), reminderLeadMinutes);
   const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");

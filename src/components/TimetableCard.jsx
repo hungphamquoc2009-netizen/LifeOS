@@ -221,19 +221,25 @@ export default function TimetableCard({
 
   return (
     <section
-      className="rounded-3xl border border-zinc-200 bg-white p-4 text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+      className={`rounded-3xl border border-zinc-200 bg-white text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 ${
+        lessons.length ? "p-4" : "px-4 py-2.5"
+      }`}
       aria-labelledby="timetable-heading"
     >
       <div className="flex items-center justify-between gap-2">
         <h2
           id="timetable-heading"
-          className="flex items-center gap-2 text-sm font-bold"
+          className="flex min-w-0 items-center gap-2 text-[13px] font-bold min-[380px]:text-sm"
         >
           <CalendarDays
             className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300"
             aria-hidden="true"
-          />{" "}
-          Thời khóa biểu hôm nay
+          />
+          <span className="min-w-0 break-words">
+            {lessons.length
+              ? "Thời khóa biểu hôm nay"
+              : "Thời khóa biểu hôm nay · Nghỉ học"}
+          </span>
         </h2>
         <button
           type="button"
@@ -243,7 +249,7 @@ export default function TimetableCard({
           Sửa lịch
         </button>
       </div>
-      {lessons.length ? (
+      {lessons.length > 0 && (
         <ul className="mt-3 space-y-2">
           {lessons.map((lesson) => (
             <li
@@ -275,10 +281,6 @@ export default function TimetableCard({
             </li>
           ))}
         </ul>
-      ) : (
-        <p className="mt-3 rounded-xl bg-zinc-100 px-3 py-2.5 text-sm text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
-          Hôm nay nghỉ học.
-        </p>
       )}
       {editing && (
         <TimetableEditor

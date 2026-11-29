@@ -1,0 +1,4471 @@
+﻿
+==================== FILE: C:\LifeOS\src\store\actions.js ====================
+
+import {
+  addDaysToKey,
+  formatDateKey,
+  getLogicalDateKey,
+} from "../utils/dateUtils.js";
+import { isDateKey } from "../utils/scheduleUtils.js";
+import {
+  DAILY_CHECK_IN_REWARD,
+  DAILY_REVIEW_REWARD,
+  DAILY_WATER_REWARD,
+  STREAK_FREEZE_PRICE,
+} from "../utils/gameMath.js";
+import { getWorkoutRecords, normalizeWorkoutKey } from "../utils/workoutStats.js";
+import { advanceDay, award, logFor } from "./progress.js";
+import { idleTimer, recordFocus, focusActions } from "./focus.js";
+import {
+  entrySchemas,
+  isBudgetPeriodDays,
+  isCountdown,
+  isHexHash,
+  isPositiveInteger,
+  isReminderLeadMinutes,
+  isSchedulePlan,
+  isTheme,
+  isTimetableLesson,
+  isWaterGoal,
+  nonBlankText,
+  normalizeBackup,
+  normalizePrepLists,
+  schedulePlanDefaults,
+} from "./schema.js";
+import {
+  BEDTIME_STEPS,
+  SUPPLEMENT_SLOTS,
+  TIMETABLE_DAYS,
+} from "../utils/seedData.js";
+import { toggleQuest } from "./quests.js";
+import { notice, warn } from "./feedback.js";
+import { fresh } from "./storage.js";
+
+const colors = [
+  "#3B82F6",
+  "#06B6D4",
+  "#6366F1",
+  "#10B981",
+  "#F97316",
+  "#A855F7",
+  "#EC4899",
+];
+function purchase(ctx, reward, shield) {
+  const state = ctx.state;
+  if (!reward) return;
+  if (state.profile.coins < reward.cost)
+    return warn(ctx, "Không đủ Xu để đổi phần thưởng này.");
+  state.profile.coins -= reward.cost;
+  if (shield) state.profile.streakFreezes++;
+  state.redemptions.unshift({
+    id: ctx.id,
+    title: reward.title,
+    cost: reward.cost,
+    redeemedAt: ctx.iso,
+    dateKey: ctx.day,
+    isStreakFreeze: shield,
+  });
+  ctx.sound = "purchase";
+  notice(ctx, "Đã đổi " + reward.title + ".");
+}
+function awardWaterGoal(ctx, day, log) {
+  if (log.waterRewarded || log.waterCups < ctx.state.settings.waterGoal) return;
+  log.waterRewarded = true;
+  const { stat, xp, coins } = DAILY_WATER_REWARD;
+  award(ctx.state, day, stat, xp, coins);
+  ctx.sound = "success";
+  notice(ctx, "Đã đạt mục tiêu nước!");
+}
+
+function saveEntry(
+  ctx,
+  name,
+  id,
+  draft,
+  managedFields,
+  items = ctx.state[name],
+) {
+  const existing = id == null ? null : items.find((item) => item.id === id);
+  if (id != null && !existing) return warn(ctx, "Mục này đã bị xóa.");
+  if (!draft || typeof draft !== "object" || Array.isArray(draft))
+    return warn(ctx, "Dữ liệu không hợp lệ.");
+  const schema = entrySchemas[name];
+  const values = {
+    ...schema.defaults,
+    ...existing,
+    ...draft,
+    ...managedFields?.(existing),
+  };
+  const item = { id: id ?? ctx.id };
+  for (const [key, validate] of Object.entries(schema.fields)) {
+    const value = values[key];
+    if (!validate(value))
+      return warn(ctx, "Dữ liệu không hợp lệ ở mục " + key + ".");
+    item[key] = typeof value === "string" ? value.trim() : value;
+  }
+  if (schema.validate && !schema.validate(item))
+    return warn(ctx, "Ngày trong tháng không hợp lệ.");
+  if (existing) Object.assign(existing, item);
+  else items.push(item);
+  return true;
+}
+
+function feedback(ctx, message, sound = "success", type = "success", extra = {}) {
+  ctx.sound = sound;
+  notice(ctx, message, type, extra);
+}
+
+function saveAndNotify(
+  ctx,
+  name,
+  id,
+  draft,
+  addMessage,
+  editMessage = addMessage,
+  managedFields,
+  items = ctx.state[name],
+) {
+  if (!saveEntry(ctx, name, id, draft, managedFields, items)) return false;
+  feedback(
+    ctx,
+    id == null ? addMessage : editMessage,
+    id == null ? "success" : "tick",
+  );
+  return true;
+}
+
+function removeEntry(items, id) {
+  const index = items.findIndex((item) => item.id === id);
+  if (index < 0) return null;
+  const [removed] = items.splice(index, 1);
+  return removed;
+}
+
+function removeAndNotify(ctx, items, id, message, collection, extra = {}) {
+  const removed = removeEntry(items, id);
+  if (!removed) return null;
+  feedback(ctx, message, "tick", "info", {
+    undo: {
+      collection,
+      item: structuredClone(removed),
+      ...extra,
+    },
+  });
+  return removed;
+}
+
+const VALID_ID = (v) =>
+  typeof v === "string" &&
+  v.trim().length > 0 &&
+  !(v in Object.prototype) &&
+  v !== "prototype";
+const round2 = (n) => Math.round(n * 100) / 100;
+
+function endSleep(ctx) {
+  const start = ctx.state.profile.sleepingSince;
+  if (!start) return;
+  const minutes = Math.min(
+    1440,
+    Math.max(0, Math.round((ctx.now - Date.parse(start)) / 60000)),
+  );
+  const log = logFor(ctx.state, ctx.day);
+  if (!Number.isSafeInteger(log.sleepMinutes + minutes))
+    return warn(ctx, "Tổng số phút ngủ vượt giới hạn.");
+  log.sleepMinutes += minutes;
+  log.sleepStartAt = start;
+  log.sleepEndAt = ctx.iso;
+  ctx.state.profile.sleepingSince = null;
+  feedback(
+    ctx,
+    `Đã thức dậy · Ngủ ${Math.floor(minutes / 60)}g ${minutes % 60}p`,
+    "success",
+  );
+}
+
+const handlers = {
+  sync() {},
+  toggleHabit: (ctx, id, desired, seenDay) =>
+    toggleQuest(
+      ctx,
+      "toggleHabit",
+      id,
+      seenDay && seenDay !== ctx.day ? true : desired,
+    ),
+  toggleTask: (ctx, id, desired) => toggleQuest(ctx, "toggleTask", id, desired),
+  addHabit(ctx, item) {
+    ctx.state.habits.push({ ...item, id: ctx.id });
+    notice(ctx, "Đã thêm thói quen.");
+  },
+  updateHabit(ctx, id, changes) {
+    const h = ctx.state.habits.find((i) => i.id === id);
+    if (h) Object.assign(h, changes);
+  },
+  deleteHabit(ctx, id) {
+    ctx.state.habits = ctx.state.habits.filter((i) => i.id !== id);
+    notice(ctx, "Đã xóa thói quen.", "info");
+  },
+  addTask(ctx, item) {
+    ctx.state.tasks.unshift({
+      ...item,
+      id: ctx.id,
+      completed: false,
+      completedDateKey: null,
+      completedAt: null,
+    });
+    notice(ctx, "Đã thêm nhiệm vụ.");
+  },
+  deleteTask(ctx, id) {
+    ctx.state.tasks = ctx.state.tasks.filter((i) => i.id !== id);
+  },
+  addTag(ctx, name, stat) {
+    const tag = {
+      name: name.trim(),
+      stat,
+      id: ctx.id,
+      color: colors[ctx.state.tags.length % colors.length],
+    };
+    ctx.state.tags.push(tag);
+    if (ctx.timer.status === "idle") ctx.timer.tagId = tag.id;
+    notice(ctx, "Đã thêm nhãn " + tag.name + ".");
+  },
+  deleteTag(ctx, id) {
+    if (ctx.state.tags.length <= 1)
+      return warn(ctx, "Cần giữ ít nhất một nhãn.");
+    if (ctx.timer.status !== "idle" && ctx.timer.tagId === id)
+      return warn(ctx, "Nhãn đang dùng cho phiên Focus.");
+    ctx.state.tags = ctx.state.tags.filter((t) => t.id !== id);
+    if (ctx.timer.tagId === id) ctx.timer.tagId = ctx.state.tags[0].id;
+  },
+  ...focusActions,
+  startSleep(ctx) {
+    if (ctx.state.profile.sleepingSince) return;
+    ctx.state.profile.sleepingSince = ctx.iso;
+    feedback(ctx, "Chúc ngủ ngon!", "tick");
+  },
+  endSleep,
+  checkInToday(ctx) {
+    endSleep(ctx);
+    if (!ctx.ok) return;
+    const log = logFor(ctx.state, ctx.day);
+    if (log.checkedInAt) return;
+    log.checkedInAt = ctx.iso;
+    const { stat, xp, coins } = DAILY_CHECK_IN_REWARD;
+    award(ctx.state, ctx.day, stat, xp, coins);
+    ctx.sound = "success";
+    notice(ctx, "Điểm danh thành công!");
+  },
+  saveCountdown(ctx, countdownId, draft) {
+    if (!isCountdown(draft))
+      return warn(ctx, "Nhập tên và ngày hợp lệ cho cột mốc.");
+    const countdown = {
+      id: countdownId ?? ctx.id,
+      title: draft.title.trim(),
+      targetDate: draft.targetDate,
+      createdAt: draft.createdAt ?? formatDateKey(new Date(ctx.now)),
+      pinned: draft.pinned,
+    };
+    const items = ctx.state.countdowns;
+    if (countdownId == null) {
+      items.push(countdown);
+      return;
+    }
+    const index = items.findIndex((item) => item.id === countdownId);
+    if (index < 0) return warn(ctx, "Cột mốc này đã bị xóa.");
+    countdown.createdAt = items[index].createdAt ?? countdown.createdAt;
+    items[index] = countdown;
+  },
+  setCountdownPinned(ctx, id, pinned) {
+    const item = ctx.state.countdowns.find((item) => item.id === id);
+    if (item && typeof pinned === "boolean") item.pinned = pinned;
+  },
+  deleteCountdown(ctx, id) {
+    ctx.state.countdowns = ctx.state.countdowns.filter(
+      (item) => item.id !== id,
+    );
+  },
+  adjustWaterCups(ctx, change) {
+    if (change !== 1 && change !== -1)
+      return warn(ctx, "Số cốc chỉ thay đổi từng cốc.");
+    const log = logFor(ctx.state, ctx.day);
+    const cups = Math.max(0, log.waterCups + change);
+    if (!Number.isSafeInteger(cups))
+      return warn(ctx, "Số cốc đã vượt giới hạn.");
+    log.waterCups = cups;
+    if (change === 1) awardWaterGoal(ctx, ctx.day, log);
+  },
+  setSupplement(ctx, slot, done) {
+    if (SUPPLEMENT_SLOTS.includes(slot) && typeof done === "boolean")
+      logFor(ctx.state, ctx.day).supplements[slot] = done;
+  },
+  setBedtimeStep(ctx, step, done) {
+    if (Object.hasOwn(BEDTIME_STEPS, step) && typeof done === "boolean")
+      logFor(ctx.state, ctx.day).bedtimeChecklist[step] = done;
+  },
+  addQuickNote(ctx, text) {
+    if (!nonBlankText(text)) return warn(ctx, "Nhập nội dung ghi chú.");
+    ctx.state.quickNotes.unshift({ id: ctx.id, text: text.trim() });
+  },
+  deleteQuickNote(ctx, id) {
+    removeAndNotify(
+      ctx,
+      ctx.state.quickNotes,
+      id,
+      "Đã xóa ghi chú nhanh.",
+      "quickNotes",
+    );
+  },
+  convertQuickNote(ctx, id) {
+    const index = ctx.state.quickNotes.findIndex((note) => note.id === id);
+    if (index < 0) return;
+    const [note] = ctx.state.quickNotes.splice(index, 1);
+    handlers.addTask(ctx, {
+      title: note.text,
+      stat: "DIS",
+      difficulty: "default",
+    });
+  },
+  convertQuickNoteToPlan(ctx, noteId, planDraft) {
+    const notes = ctx.state.quickNotes;
+    const index = notes.findIndex((note) => note.id === noteId);
+    if (index < 0) return warn(ctx, "Ghi chú này đã được chuyển hoặc xóa.");
+    handlers.saveSchedulePlan(ctx, null, {
+      date: ctx.day,
+      title: notes[index].text,
+      ...planDraft,
+    });
+    if (ctx.ok) {
+      notes.splice(index, 1);
+      ctx.sound = "success";
+    }
+  },
+  saveTimetableLesson(ctx, day, lessonId, draft) {
+    if (!TIMETABLE_DAYS.includes(day) || !isTimetableLesson(draft))
+      return warn(ctx, "Kiểm tra tên môn và giờ bắt đầu, kết thúc.");
+    const lessons = ctx.state.timetable[day];
+    const lesson = {
+      id: lessonId ?? ctx.id,
+      subject: draft.subject.trim(),
+      startTime: draft.startTime,
+      endTime: draft.endTime,
+      note: draft.note.trim(),
+    };
+    if (lessonId == null) {
+      lessons.push(lesson);
+      return;
+    }
+    const index = lessons.findIndex((item) => item.id === lessonId);
+    if (index < 0) return warn(ctx, "Môn học này đã bị xóa.");
+    lessons[index] = lesson;
+  },
+  deleteTimetableLesson(ctx, day, lessonId) {
+    if (!TIMETABLE_DAYS.includes(day)) return;
+    ctx.state.timetable[day] = ctx.state.timetable[day].filter(
+      (item) => item.id !== lessonId,
+    );
+  },
+  saveSchedulePlan(ctx, planId, draft) {
+    const plans = ctx.state.schedulePlans;
+    const existing =
+      planId != null ? plans.find((item) => item.id === planId) : null;
+    if (planId != null && !existing)
+      return warn(ctx, "Kế hoạch này đã bị xóa.");
+    const candidate = { ...schedulePlanDefaults, ...existing, ...draft };
+    if (!isSchedulePlan(candidate))
+      return warn(ctx, "Kiểm tra tiêu đề, ngày và khoảng giờ hợp lệ.");
+    const plan = {
+      id: planId ?? ctx.id,
+      date: candidate.date,
+      title: candidate.title.trim(),
+      startTime: candidate.startTime,
+      endTime: candidate.endTime,
+      category: candidate.category,
+      location: candidate.location.trim(),
+      note: candidate.note.trim(),
+      completed: existing ? existing.completed : Boolean(candidate.completed),
+      repeat: candidate.repeat,
+      completedDates: [
+        ...(existing?.completedDates ?? candidate.completedDates),
+      ],
+    };
+    if (planId == null) {
+      plans.push(plan);
+      notice(ctx, "Đã thêm kế hoạch.");
+      return;
+    }
+    const index = plans.findIndex((item) => item.id === planId);
+    plans[index] = plan;
+    notice(ctx, "Đã cập nhật kế hoạch.");
+  },
+  toggleSchedulePlan(ctx, id, dateKey) {
+    const plan = ctx.state.schedulePlans.find((item) => item.id === id);
+    if (!plan) return;
+    if (plan.repeat === "none") plan.completed = !plan.completed;
+    else {
+      const date = dateKey || ctx.day;
+      if (!isDateKey(date)) return warn(ctx, "Ngày không hợp lệ.");
+      if (plan.completedDates.includes(date))
+        plan.completedDates = plan.completedDates.filter((key) => key !== date);
+      else plan.completedDates.push(date);
+    }
+    ctx.sound = "tick";
+  },
+  deleteSchedulePlan(ctx, id) {
+    removeAndNotify(
+      ctx,
+      ctx.state.schedulePlans,
+      id,
+      "Đã xóa kế hoạch.",
+      "schedulePlans",
+    );
+  },
+  createSpacedReviewPlans(ctx, title, baseDateKey, category = "study") {
+    if (!nonBlankText(title) || !isDateKey(baseDateKey))
+      return warn(ctx, "Kiểm tra tiêu đề và ngày gốc hợp lệ.");
+    if (!["study", "work", "personal", "health", "other"].includes(category))
+      return warn(ctx, "Nhóm lịch trình không hợp lệ.");
+    const trimmed = title.trim();
+    const offsets = [1, 3, 7, 14];
+    offsets.forEach((offset, idx) => {
+      ctx.state.schedulePlans.push({
+        id: `${ctx.id}-sr-${offset}`,
+        date: addDaysToKey(baseDateKey, offset),
+        title: `Ôn lần ${idx + 1}: ${trimmed}`,
+        startTime: "",
+        endTime: "",
+        category,
+        location: "",
+        note: `Nhắc ôn ngắt quãng (+${offset} ngày)`,
+        completed: false,
+        repeat: "none",
+        completedDates: [],
+      });
+    });
+    feedback(ctx, "Đã tạo 4 lịch ôn ngắt quãng (1–3–7–14 ngày).", "success");
+  },
+  saveDeadline(ctx, id, draft) {
+    saveAndNotify(
+      ctx,
+      "deadlines",
+      id,
+      draft,
+      "Đã thêm deadline.",
+      "Đã cập nhật deadline.",
+      (existing) => ({
+        completed: existing?.completed ?? false,
+        completedAt: existing?.completedAt ?? null,
+      }),
+    );
+  },
+  toggleDeadline(ctx, id) {
+    const item = ctx.state.deadlines.find((entry) => entry.id === id);
+    if (!item) return;
+    item.completed = !item.completed;
+    item.completedAt = item.completed ? ctx.iso : null;
+    feedback(
+      ctx,
+      item.completed ? "Đã hoàn thành deadline." : "Đã mở lại deadline.",
+      item.completed ? "success" : "tick",
+      item.completed ? "success" : "info",
+    );
+  },
+  deleteDeadline: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.deadlines,
+      id,
+      "Đã xóa deadline.",
+      "deadlines",
+    ),
+  addWorkout(ctx, draft) {
+    const prevKey = draft?.name && draft?.unit
+      ? normalizeWorkoutKey(draft.name, draft.unit)
+      : null;
+    const prevRecord = prevKey
+      ? getWorkoutRecords(ctx.state.dailyLogs).find((r) => r.key === prevKey)
+      : null;
+    if (
+      !saveEntry(
+        ctx,
+        "workouts",
+        null,
+        draft,
+        () => ({ loggedAt: ctx.iso }),
+        logFor(ctx.state, ctx.day).workouts,
+      )
+    )
+      return;
+    if (prevRecord && draft.value > prevRecord.maxValue) {
+      feedback(
+        ctx,
+        `Kỷ lục mới! ${draft.name.trim()}: ${draft.value} ${draft.unit.trim()}`,
+        "success",
+      );
+      return;
+    }
+    feedback(ctx, "Đã lưu buổi tập.", "success");
+  },
+  deleteWorkout(ctx, dayKey, id) {
+    const log = isDateKey(dayKey) && ctx.state.dailyLogs[dayKey];
+    if (log)
+      removeAndNotify(ctx, log.workouts, id, "Đã xóa buổi tập.", "workouts", {
+        dayKey,
+      });
+  },
+  addTransaction(ctx, draft) {
+    if (
+      !saveEntry(ctx, "transactions", null, draft, () => ({
+        createdAt: ctx.iso,
+        dateKey: draft.dateKey === undefined ? ctx.calendarDate : draft.dateKey,
+      }))
+    )
+      return;
+    feedback(
+      ctx,
+      draft.type === "income" ? "Đã ghi khoản thu." : "Đã ghi khoản chi.",
+    );
+  },
+  deleteTransaction: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.transactions,
+      id,
+      "Đã xóa giao dịch.",
+      "transactions",
+    ),
+  saveDebt(ctx, id, draft) {
+    saveAndNotify(
+      ctx,
+      "debts",
+      id,
+      draft,
+      "Đã thêm khoản vay mượn.",
+      "Đã cập nhật khoản vay mượn.",
+      (existing) => ({
+        dateKey:
+          draft.dateKey === undefined
+            ? (existing?.dateKey ?? ctx.calendarDate)
+            : draft.dateKey,
+        settled: existing?.settled ?? false,
+        settledAt: existing?.settledAt ?? null,
+      }),
+    );
+  },
+  toggleDebtSettled(ctx, id, recordTransaction = false) {
+    const item = ctx.state.debts.find((entry) => entry.id === id);
+    if (!item) return;
+    item.settled = !item.settled;
+    item.settledAt = item.settled ? ctx.iso : null;
+    if (recordTransaction && item.settled) {
+      ctx.state.transactions.push({
+        id: ctx.id + "-debt-tx",
+        type: item.direction === "lent" ? "income" : "expense",
+        amount: item.amount,
+        category: "other",
+        title:
+          item.direction === "lent"
+            ? `Thu hồi nợ: ${item.person}`
+            : `Trả nợ: ${item.person}`,
+        dateKey: ctx.calendarDate,
+        createdAt: ctx.iso,
+      });
+    }
+    feedback(
+      ctx,
+      item.settled ? "Đã đánh dấu đã trả." : "Đã hoàn tác khoản vay mượn.",
+      item.settled ? "success" : "tick",
+      item.settled ? "success" : "info",
+    );
+  },
+  deleteDebt: (ctx, id) =>
+    removeAndNotify(ctx, ctx.state.debts, id, "Đã xóa khoản vay mượn.", "debts"),
+  saveSavingsGoal: (ctx, id, draft) =>
+    saveAndNotify(
+      ctx,
+      "savingsGoals",
+      id,
+      draft,
+      "Đã thêm mục tiêu tiết kiệm.",
+      "Đã cập nhật mục tiêu tiết kiệm.",
+    ),
+  adjustSavingsGoal(ctx, id, delta, recordTransaction = false) {
+    const goal = ctx.state.savingsGoals.find((entry) => entry.id === id);
+    if (!goal) return;
+    if (
+      !Number.isSafeInteger(delta) ||
+      !Number.isSafeInteger(goal.savedAmount + delta)
+    )
+      return warn(ctx, "Số tiền điều chỉnh không hợp lệ.");
+    const nextSaved = Math.max(0, goal.savedAmount + delta);
+    const appliedDelta = nextSaved - goal.savedAmount;
+    goal.savedAmount = nextSaved;
+    if (recordTransaction && appliedDelta !== 0) {
+      ctx.state.transactions.push({
+        id: ctx.id + "-goal-tx",
+        type: appliedDelta > 0 ? "expense" : "income",
+        amount: Math.abs(appliedDelta),
+        category: "other",
+        title:
+          appliedDelta > 0
+            ? `Nạp quỹ: ${goal.title}`
+            : `Rút quỹ: ${goal.title}`,
+        dateKey: ctx.calendarDate,
+        createdAt: ctx.iso,
+      });
+    }
+    feedback(
+      ctx,
+      delta >= 0 ? "Đã nạp thêm vào quỹ." : "Đã rút bớt từ quỹ.",
+      delta > 0 ? "success" : "tick",
+      delta >= 0 ? "success" : "info",
+    );
+  },
+  deleteSavingsGoal: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.savingsGoals,
+      id,
+      "Đã xóa mục tiêu tiết kiệm.",
+      "savingsGoals",
+    ),
+  saveChore: (ctx, id, draft) =>
+    saveAndNotify(
+      ctx,
+      "recurringChores",
+      id,
+      draft,
+      "Đã thêm việc định kỳ.",
+      "Đã cập nhật việc định kỳ.",
+    ),
+  markChoreDone(ctx, id) {
+    const chore = ctx.state.recurringChores.find((entry) => entry.id === id);
+    if (!chore) return;
+    chore.lastDoneDate = ctx.calendarDate;
+    feedback(ctx, "Đã xong việc định kỳ.");
+  },
+  deleteChore: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.recurringChores,
+      id,
+      "Đã xóa việc định kỳ.",
+      "recurringChores",
+    ),
+  saveBirthday: (ctx, id, draft) =>
+    saveAndNotify(
+      ctx,
+      "birthdays",
+      id,
+      draft,
+      "Đã thêm sinh nhật.",
+      "Đã cập nhật sinh nhật.",
+    ),
+  deleteBirthday: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.birthdays,
+      id,
+      "Đã xóa sinh nhật.",
+      "birthdays",
+    ),
+  saveVaultNote(ctx, id, draft) {
+    saveAndNotify(
+      ctx,
+      "vaultNotes",
+      id,
+      draft,
+      "Đã lưu ghi chú kho.",
+      "Đã cập nhật ghi chú kho.",
+      () => ({ updatedAt: ctx.iso }),
+    );
+  },
+  deleteVaultNote: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.vaultNotes,
+      id,
+      "Đã xóa ghi chú kho.",
+      "vaultNotes",
+    ),
+  saveExamLog(ctx, id, draft) {
+    if (!draft || typeof draft !== "object" || Array.isArray(draft))
+      return warn(ctx, "Dữ liệu không hợp lệ.");
+    const normalized = {
+      ...draft,
+      ...(typeof draft.score === "number" && Number.isFinite(draft.score)
+        ? { score: round2(draft.score) }
+        : {}),
+      ...(typeof draft.maxScore === "number" && Number.isFinite(draft.maxScore)
+        ? { maxScore: round2(draft.maxScore) }
+        : {}),
+    };
+    saveAndNotify(
+      ctx,
+      "examLogs",
+      id,
+      normalized,
+      "Đã lưu bài luyện đề.",
+      "Đã cập nhật bài luyện đề.",
+    );
+  },
+  deleteExamLog: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.examLogs,
+      id,
+      "Đã xóa bài luyện đề.",
+      "examLogs",
+    ),
+  saveDailyReflection(ctx, draft) {
+    if (
+      !draft ||
+      typeof draft !== "object" ||
+      !Number.isInteger(draft.energy) ||
+      draft.energy < 1 ||
+      draft.energy > 5 ||
+      typeof (draft.highlight ?? "") !== "string"
+    )
+      return warn(ctx, "Chọn mức năng lượng từ 1 đến 5.");
+    logFor(ctx.state, ctx.day).reflection = {
+      energy: draft.energy,
+      highlight: String(draft.highlight ?? "").trim(),
+      savedAt: ctx.iso,
+    };
+    feedback(ctx, "Đã lưu phản chiếu cuối ngày.", "success");
+  },
+  savePrepList(ctx, id, draft) {
+    const lists = ctx.state.prepLists;
+    const existing = id == null ? null : lists.find((l) => l.id === id);
+    if (id != null && !existing) return warn(ctx, "Checklist này đã bị xóa.");
+    if (!draft || typeof draft !== "object" || !nonBlankText(draft.title))
+      return warn(ctx, "Nhập tên checklist hợp lệ.");
+    const rawItems = Array.isArray(draft.items)
+      ? draft.items
+      : existing?.items ?? [];
+    const seenIds = new Set();
+    const items = [];
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const entry = rawItems[i];
+      if (!entry || !nonBlankText(entry.text))
+        return warn(ctx, "Nội dung mục checklist không được để trống.");
+      const itemId = VALID_ID(entry.id)
+        ? entry.id
+        : `${ctx.id}-item-${i + 1}`;
+      if (seenIds.has(itemId)) return warn(ctx, "Trùng mã mục checklist.");
+      seenIds.add(itemId);
+      items.push({
+        id: itemId,
+        text: entry.text.trim(),
+        done: Boolean(entry.done),
+      });
+    }
+    const list = {
+      id: id ?? ctx.id,
+      title: draft.title.trim(),
+      items,
+    };
+    if (existing) Object.assign(existing, list);
+    else lists.push(list);
+    feedback(
+      ctx,
+      id == null ? "Đã tạo checklist chuẩn bị." : "Đã cập nhật checklist.",
+      id == null ? "success" : "tick",
+    );
+  },
+  togglePrepListItem(ctx, listId, itemId) {
+    const list = ctx.state.prepLists.find((l) => l.id === listId);
+    const item = list?.items.find((entry) => entry.id === itemId);
+    if (!item) return;
+    item.done = !item.done;
+    ctx.sound = "tick";
+  },
+  resetPrepList(ctx, listId) {
+    const list = ctx.state.prepLists.find((l) => l.id === listId);
+    if (!list) return;
+    for (const item of list.items) item.done = false;
+    feedback(ctx, "Đã bỏ chọn toàn bộ checklist.", "tick", "info");
+  },
+  deletePrepList: (ctx, id) =>
+    removeAndNotify(
+      ctx,
+      ctx.state.prepLists,
+      id,
+      "Đã xóa checklist.",
+      "prepLists",
+    ),
+  restoreDeletedItem(ctx, payload) {
+    if (!payload || typeof payload !== "object" || !payload.item)
+      return warn(ctx, "Không thể hoàn tác mục này.");
+    const { collection, item, dayKey } = payload;
+    if (!VALID_ID(item.id)) return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
+    if (collection === "schedulePlans") {
+      if (!isSchedulePlan(item))
+        return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
+      if (!ctx.state.schedulePlans.some((p) => p.id === item.id))
+        ctx.state.schedulePlans.push(structuredClone(item));
+    } else if (collection === "quickNotes") {
+      if (!nonBlankText(item.text))
+        return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
+      if (!ctx.state.quickNotes.some((n) => n.id === item.id))
+        ctx.state.quickNotes.unshift(structuredClone(item));
+    } else if (collection === "workouts") {
+      if (!isDateKey(dayKey)) return warn(ctx, "Ngày không hợp lệ.");
+      const target = logFor(ctx.state, dayKey).workouts;
+      const schema = entrySchemas.workouts;
+      if (
+        !Object.entries(schema.fields).every(([k, test]) => test(item[k]))
+      )
+        return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
+      if (!target.some((w) => w.id === item.id))
+        target.push(structuredClone(item));
+    } else if (collection === "prepLists") {
+      try {
+        const [normalized] = normalizePrepLists([item]);
+        if (!ctx.state.prepLists.some((l) => l.id === normalized.id))
+          ctx.state.prepLists.push(normalized);
+      } catch {
+        return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
+      }
+    } else if (Object.hasOwn(entrySchemas, collection)) {
+      const schema = entrySchemas[collection];
+      if (
+        !Object.entries(schema.fields).every(([k, test]) => test(item[k])) ||
+        (schema.validate && !schema.validate(item))
+      )
+        return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
+      const target = ctx.state[collection];
+      if (!target.some((row) => row.id === item.id))
+        target.push(structuredClone(item));
+    } else {
+      return warn(ctx, "Không thể hoàn tác mục này.");
+    }
+    feedback(ctx, "Đã khôi phục mục vừa xóa.", "success");
+  },
+  markBackupExported(ctx) {
+    ctx.state.settings.lastExportedAt = ctx.iso;
+    feedback(ctx, "Đã xuất bản sao lưu JSON.", "success");
+  },
+  saveDailyReview(ctx, review) {
+    const log = logFor(ctx.state, ctx.day);
+    const first = !log.review;
+    log.review = { ...review, savedAt: ctx.iso };
+    if (first)
+      award(
+        ctx.state,
+        ctx.day,
+        DAILY_REVIEW_REWARD.stat,
+        DAILY_REVIEW_REWARD.xp,
+        DAILY_REVIEW_REWARD.coins,
+      );
+    ctx.sound = "success";
+    notice(
+      ctx,
+      first ? "Đã lưu Review. +15 DIS XP, +10 Xu." : "Đã cập nhật Review.",
+    );
+  },
+  buyStreakFreeze(ctx) {
+    purchase(
+      ctx,
+      { title: "Khiên Streak Freeze", cost: STREAK_FREEZE_PRICE },
+      true,
+    );
+  },
+  redeemReward(ctx, id) {
+    purchase(
+      ctx,
+      ctx.state.rewards.find((r) => r.id === id),
+      false,
+    );
+  },
+  addReward(ctx, item) {
+    ctx.state.rewards.push({ ...item, cost: Number(item.cost), id: ctx.id });
+    notice(ctx, "Đã thêm phần thưởng.");
+  },
+  deleteReward(ctx, id) {
+    ctx.state.rewards = ctx.state.rewards.filter((r) => r.id !== id);
+  },
+  updateProfileName(ctx, name) {
+    if (name.trim()) ctx.state.profile.name = name.trim();
+  },
+  updateSettings(ctx, changes) {
+    if (
+      changes &&
+      Object.hasOwn(changes, "weeklyBudget") &&
+      !isPositiveInteger(changes.weeklyBudget)
+    )
+      return warn(ctx, "Ngân sách tuần phải là số nguyên dương.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "budgetPeriodDays") &&
+      !isBudgetPeriodDays(changes.budgetPeriodDays)
+    )
+      return warn(ctx, "Số ngày dùng ngân sách phải từ 1 đến 3650 ngày.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "budgetConfigured") &&
+      typeof changes.budgetConfigured !== "boolean"
+    )
+      return warn(ctx, "Trạng thái cấu hình ngân sách không hợp lệ.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "vaultPinHash") &&
+      changes.vaultPinHash !== null &&
+      !isHexHash(changes.vaultPinHash)
+    )
+      return warn(ctx, "Mã PIN không hợp lệ.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "lastExportedAt") &&
+      changes.lastExportedAt !== null &&
+      (typeof changes.lastExportedAt !== "string" ||
+        !Number.isFinite(Date.parse(changes.lastExportedAt)))
+    )
+      return warn(ctx, "Mốc thời gian sao lưu không hợp lệ.");
+    if (changes && Object.hasOwn(changes, "theme") && !isTheme(changes.theme))
+      return warn(ctx, "Chế độ giao diện không hợp lệ.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "notificationsEnabled") &&
+      typeof changes.notificationsEnabled !== "boolean"
+    )
+      return warn(ctx, "Trạng thái thông báo không hợp lệ.");
+    if (
+      changes &&
+      Object.hasOwn(changes, "reminderLeadMinutes") &&
+      !isReminderLeadMinutes(changes.reminderLeadMinutes)
+    )
+      return warn(ctx, "Thời gian nhắc trước phải từ 0 đến 120 phút.");
+    const changesWaterGoal = changes && Object.hasOwn(changes, "waterGoal");
+    if (changesWaterGoal && !isWaterGoal(changes.waterGoal))
+      return warn(ctx, "Mục tiêu nước phải là số nguyên dương.");
+    Object.assign(ctx.state.settings, changes);
+    if (changesWaterGoal) {
+      const day = getLogicalDateKey(
+        new Date(ctx.now),
+        ctx.state.settings.resetHour,
+      );
+      awardWaterGoal(ctx, day, logFor(ctx.state, day));
+    } else if (
+      changes &&
+      (Object.hasOwn(changes, "weeklyBudget") ||
+        Object.hasOwn(changes, "budgetPeriodDays"))
+    ) {
+      feedback(ctx, "Đã lưu ngân sách chi tiêu.", "success");
+    } else if (
+      changes &&
+      (Object.hasOwn(changes, "notificationsEnabled") ||
+        Object.hasOwn(changes, "reminderLeadMinutes"))
+    ) {
+      feedback(ctx, "Đã lưu cài đặt thông báo nhắc nhở.", "success");
+    }
+  },
+  toggleMinimumViableMode(ctx) {
+    ctx.state.settings.minimumViableMode =
+      !ctx.state.settings.minimumViableMode;
+    ctx.sound = "tick";
+  },
+  importData(ctx, data) {
+    ctx.state = normalizeBackup(
+      data,
+      ctx.day,
+      formatDateKey(new Date(ctx.now)),
+    );
+    ctx.timer = idleTimer(ctx.state.tags[0].id);
+    notice(ctx, "Đã khôi phục dữ liệu.");
+  },
+  resetAllData(ctx) {
+    Object.assign(ctx, fresh(ctx.now));
+    notice(ctx, "Đã đặt lại dữ liệu.", "info");
+  },
+};
+export const actionNames = Object.keys(handlers);
+export function transition(snapshot, command, now) {
+  const { state, timer } = structuredClone(snapshot);
+  const dayAt = (s) => getLogicalDateKey(new Date(now), s.settings.resetHour);
+  const ctx = {
+    state,
+    timer,
+    now,
+    day: dayAt(state),
+    calendarDate: formatDateKey(new Date(now)),
+    id: command.id,
+    iso: new Date(now).toISOString(),
+    notices: [],
+    ok: true,
+  };
+  const replacing = ["importData", "resetAllData"].includes(command.type);
+  if (!replacing) {
+    if (
+      timer.mode !== "stopwatch" &&
+      timer.status === "running" &&
+      timer.targetEndTime <= now
+    )
+      recordFocus(ctx, timer.plannedMinutes, true, timer.targetEndTime);
+    advanceDay(state, ctx.day, ctx.notices);
+  }
+  handlers[command.type](ctx, ...(command.args || []));
+  ctx.day = dayAt(ctx.state);
+  advanceDay(ctx.state, ctx.day, ctx.notices);
+  return ctx;
+}
+
+==================== FILE: C:\LifeOS\src\store\feedback.js ====================
+
+export function notice(ctx, message, type = "success", extra = {}) {
+  ctx.notices.push({ message, type, ...extra });
+}
+export function warn(ctx, message) {
+  ctx.ok = false;
+  notice(ctx, message, "warning");
+}
+
+==================== FILE: C:\LifeOS\src\store\focus.js ====================
+
+import { getLogicalDateKey } from "../utils/dateUtils.js";
+import {
+  calculateFocusRewards,
+  MIN_EARLY_COMPLETE_MINUTES,
+} from "../utils/gameMath.js";
+import {
+  advanceDay,
+  logFor,
+  award,
+  qualifies,
+  updateQualification,
+} from "./progress.js";
+import { notice, warn } from "./feedback.js";
+
+export const validMinutes = (v) => Number.isInteger(v) && v >= 1 && v <= 180;
+export const validMode = (v) => v === "countdown" || v === "stopwatch";
+
+export function idleTimer(
+  tagId,
+  plannedMinutes = 25,
+  mode = "countdown",
+  deadlineId = null,
+) {
+  return {
+    status: "idle",
+    mode: mode === "stopwatch" ? "stopwatch" : "countdown",
+    tagId,
+    plannedMinutes,
+    remainingMs: plannedMinutes * 60000,
+    targetEndTime: null,
+    elapsedMs: 0,
+    startedAt: null,
+    deadlineId: deadlineId || null,
+  };
+}
+
+export function normalizeTimer(raw, tags) {
+  const tagId = tags.find((t) => t.id === raw?.tagId)?.id || tags[0].id;
+  const mode = raw?.mode === "stopwatch" ? "stopwatch" : "countdown";
+  const deadlineId =
+    typeof raw?.deadlineId === "string" && raw.deadlineId.trim()
+      ? raw.deadlineId
+      : null;
+  const timer = idleTimer(
+    tagId,
+    validMinutes(raw?.plannedMinutes) ? raw.plannedMinutes : 25,
+    mode,
+    deadlineId,
+  );
+  if (mode === "stopwatch") {
+    const elapsedMs =
+      Number.isFinite(raw?.elapsedMs) && raw.elapsedMs >= 0 ? raw.elapsedMs : 0;
+    if (raw?.status === "paused") {
+      return { ...timer, status: "paused", elapsedMs, startedAt: null };
+    }
+    if (
+      raw?.status === "running" &&
+      Number.isFinite(raw.startedAt) &&
+      raw.startedAt > 0 &&
+      raw.startedAt < 8.64e15
+    ) {
+      return { ...timer, status: "running", elapsedMs, startedAt: raw.startedAt };
+    }
+    return timer;
+  }
+  if (raw?.status === "paused" && Number.isFinite(raw.remainingMs)) {
+    return {
+      ...timer,
+      status: "paused",
+      remainingMs: Math.max(0, Math.min(timer.remainingMs, raw.remainingMs)),
+    };
+  }
+  if (
+    raw?.status === "running" &&
+    Number.isFinite(raw.targetEndTime) &&
+    raw.targetEndTime > 0 &&
+    raw.targetEndTime < 8.64e15
+  ) {
+    return { ...timer, status: "running", targetEndTime: raw.targetEndTime };
+  }
+  return timer;
+}
+
+export function remainingAt(timer, now) {
+  if (timer.mode === "stopwatch") return 0;
+  return timer.status === "running"
+    ? Math.max(0, timer.targetEndTime - now)
+    : timer.remainingMs;
+}
+
+export function elapsedAt(timer, now) {
+  if (timer.mode === "stopwatch") {
+    const base = Number.isFinite(timer.elapsedMs) ? timer.elapsedMs : 0;
+    return timer.status === "running" && Number.isFinite(timer.startedAt)
+      ? Math.max(0, base + (now - timer.startedAt))
+      : Math.max(0, base);
+  }
+  const planned = (timer.plannedMinutes || 25) * 60000;
+  return Math.max(0, planned - remainingAt(timer, now));
+}
+
+export function recordFocus(ctx, minutes, complete, at) {
+  const { state, timer } = ctx;
+  const day = getLogicalDateKey(new Date(at), state.settings.resetHour);
+  advanceDay(state, day, ctx.notices);
+  const log = logFor(state, day);
+  const was = qualifies(log);
+  const tag = state.tags.find((t) => t.id === timer.tagId) || state.tags[0];
+  const { totalXp, coins } = calculateFocusRewards(minutes, complete);
+  log.focusMinutes += minutes;
+  log.focusByTag[tag.id] = (log.focusByTag[tag.id] || 0) + minutes;
+  log.focusSessions.push({
+    id: ctx.id + "-focus",
+    tagId: tag.id,
+    tagName: tag.name,
+    color: tag.color,
+    minutes,
+    isComplete: complete,
+    xp: totalXp,
+    coins,
+    completedAt: new Date(at).toISOString(),
+    ...(timer.deadlineId ? { deadlineId: timer.deadlineId } : {}),
+  });
+  award(state, day, tag.stat, totalXp, coins);
+  updateQualification(state, day, was);
+  ctx.timer = idleTimer(tag.id, timer.plannedMinutes, timer.mode, null);
+  ctx.sound = "timer";
+  notice(ctx, `Hoàn thành ${minutes} phút tập trung.`);
+}
+
+export const focusActions = {
+  setTimerConfig(ctx, minutes) {
+    if (ctx.timer.status === "idle" && validMinutes(minutes))
+      ctx.timer = idleTimer(
+        ctx.timer.tagId,
+        minutes,
+        ctx.timer.mode,
+        ctx.timer.deadlineId,
+      );
+  },
+  extendTimer(ctx) {
+    const timer = ctx.timer;
+    if (timer.mode !== "countdown" || !validMinutes(timer.plannedMinutes + 1))
+      return;
+    timer.plannedMinutes++;
+    timer.remainingMs += 60000;
+    if (timer.status === "running") timer.targetEndTime += 60000;
+  },
+  setTimerTag(ctx, id) {
+    if (ctx.timer.status === "idle" && ctx.state.tags.some((t) => t.id === id))
+      ctx.timer.tagId = id;
+  },
+  setTimerMode(ctx, mode) {
+    if (ctx.timer.status !== "idle" || !validMode(mode)) return;
+    ctx.timer = idleTimer(
+      ctx.timer.tagId,
+      ctx.timer.plannedMinutes,
+      mode,
+      ctx.timer.deadlineId,
+    );
+  },
+  setTimerDeadline(ctx, deadlineId) {
+    if (ctx.timer.status !== "idle") return;
+    if (deadlineId === null || deadlineId === "") {
+      ctx.timer.deadlineId = null;
+      return;
+    }
+    if (
+      ctx.state.deadlines?.some(
+        (item) => item.id === deadlineId && !item.completed,
+      )
+    ) {
+      ctx.timer.deadlineId = deadlineId;
+    }
+  },
+  startTimer(ctx, minutes) {
+    const t = ctx.timer;
+    if (t.status === "running") return;
+    if (t.mode === "stopwatch") {
+      t.startedAt = ctx.now;
+      t.status = "running";
+      ctx.sound = "tick";
+      return;
+    }
+    if (t.status === "idle" && minutes !== undefined) {
+      if (!validMinutes(minutes))
+        return warn(ctx, "Nhập số phút nguyên từ 1 đến 180.");
+      Object.assign(t, idleTimer(t.tagId, minutes, t.mode, t.deadlineId));
+    }
+    t.targetEndTime = ctx.now + t.remainingMs;
+    t.status = "running";
+    ctx.sound = "tick";
+  },
+  pauseTimer(ctx) {
+    if (ctx.timer.status !== "running") return;
+    if (ctx.timer.mode === "stopwatch") {
+      ctx.timer.elapsedMs = elapsedAt(ctx.timer, ctx.now);
+      ctx.timer.startedAt = null;
+      ctx.timer.status = "paused";
+      ctx.sound = "tick";
+      return;
+    }
+    ctx.timer.remainingMs = remainingAt(ctx.timer, ctx.now);
+    Object.assign(ctx.timer, { status: "paused", targetEndTime: null });
+    ctx.sound = "tick";
+  },
+  cancelTimer(ctx) {
+    ctx.timer = idleTimer(
+      ctx.timer.tagId,
+      ctx.timer.plannedMinutes,
+      ctx.timer.mode,
+      ctx.timer.deadlineId,
+    );
+    ctx.sound = "tick";
+  },
+  completeTimerEarly(ctx) {
+    if (ctx.timer.status === "idle") return;
+    const minutes = Math.floor(elapsedAt(ctx.timer, ctx.now) / 60000);
+    if (minutes < MIN_EARLY_COMPLETE_MINUTES)
+      return warn(ctx, "Chưa đủ 5 phút để lưu phiên tập trung.");
+    recordFocus(ctx, minutes, ctx.timer.mode === "stopwatch", ctx.now);
+  },
+};
+
+==================== FILE: C:\LifeOS\src\store\migrateAwards.js ====================
+
+import {
+  DAILY_CHECK_IN_REWARD,
+  DAILY_REVIEW_REWARD,
+  DAILY_WATER_REWARD,
+  DIFFICULTY_REWARDS,
+  getHabitReward,
+  getTaskReward,
+} from "../utils/gameMath.js";
+
+// V1 tasks were immutable. Habits could change difficulty and stat after completion.
+// Recover a habit award only when the recorded totals identify it unambiguously.
+export function migrateAwards(day, log, habits, tasks, stats) {
+  for (const id of log.completedTaskIds) {
+    if (log.taskAwards[id]) continue;
+    const task = tasks.find((item) => item.id === id);
+    if (!task) continue;
+    const { xp, coins } = getTaskReward(task.difficulty);
+    log.taskAwards[id] = { day, title: task.title, stat: task.stat, xp, coins };
+  }
+  const missing = log.completedHabitIds.filter((id) => !log.habitAwards[id]);
+  if (!missing.length) return;
+  const accounted = [
+    ...log.focusSessions,
+    ...Object.values(log.taskAwards),
+    ...Object.values(log.habitAwards),
+  ];
+  if (log.review) accounted.push(DAILY_REVIEW_REWARD);
+  if (log.checkedInAt) accounted.push(DAILY_CHECK_IN_REWARD);
+  if (log.waterRewarded) accounted.push(DAILY_WATER_REWARD);
+  const xp =
+    log.xpEarned - accounted.reduce((total, entry) => total + entry.xp, 0);
+  const coins =
+    log.coinsEarned -
+    accounted.reduce((total, entry) => total + entry.coins, 0);
+  const possibleStats = ["INT", "DIS", "STR"].filter(
+    (stat) => stats[stat] >= xp,
+  );
+  const exact =
+    missing.length === 1 &&
+    possibleStats.length === 1 &&
+    log.completedTaskIds.every((id) => log.taskAwards[id]) &&
+    log.focusMinutes ===
+      log.focusSessions.reduce((sum, session) => sum + session.minutes, 0) &&
+    Object.values(DIFFICULTY_REWARDS).some(
+      (r) => r.xp === xp && r.coins === coins,
+    );
+  for (const id of missing) {
+    const habit = habits.find((item) => item.id === id);
+    if (!habit) continue;
+    if (exact) {
+      log.habitAwards[id] = {
+        day,
+        title: habit.title,
+        stat: possibleStats[0],
+        xp,
+        coins,
+      };
+    } else {
+      const current = getHabitReward(habit.difficulty);
+      log.habitAwards[id] = {
+        day,
+        title: habit.title,
+        stat: habit.stat,
+        xp: current.xp,
+        coins: current.coins,
+        unverifiedLegacy: true,
+      };
+    }
+  }
+}
+
+==================== FILE: C:\LifeOS\src\store\progress.js ====================
+
+import { addDaysToKey, diffDaysBetweenKeys } from "../utils/dateUtils.js";
+import { createEmptyDailyLog } from "../utils/seedData.js";
+import { STREAK_MIN_FOCUS_MINUTES } from "../utils/gameMath.js";
+
+export function logFor(state, day) {
+  return (state.dailyLogs[day] ??= createEmptyDailyLog());
+}
+export function qualifies(log) {
+  return Boolean(
+    log &&
+    (log.completedHabitIds.length ||
+      log.focusMinutes >= STREAK_MIN_FOCUS_MINUTES),
+  );
+}
+export function advanceDay(state, day, notices) {
+  const p = state.profile;
+  logFor(state, day);
+  if (p.lastEvaluatedDate === day) return;
+  const gap = p.lastQualifiedDate
+    ? diffDaysBetweenKeys(p.lastQualifiedDate, day)
+    : 0;
+  if (p.currentStreak && gap >= 2) {
+    if (gap === 2 && p.streakFreezes > 0) {
+      p.streakFreezes--;
+      p.lastQualifiedDate = addDaysToKey(day, -1);
+      logFor(state, p.lastQualifiedDate).protected = true;
+      notices.push({
+        message: "Đã dùng 1 Khiên để giữ chuỗi " + p.currentStreak + " ngày.",
+        type: "info",
+      });
+    } else {
+      notices.push({
+        message: "Chuỗi " + p.currentStreak + " ngày đã kết thúc.",
+        type: "warning",
+      });
+      p.currentStreak = 0;
+    }
+  }
+  p.lastEvaluatedDate = day;
+}
+export function updateQualification(state, day, wasQualified) {
+  const log = logFor(state, day);
+  const active = qualifies(log);
+  if (active === wasQualified) return;
+  const p = state.profile;
+  const yesterday = addDaysToKey(day, -1);
+  if (active && p.lastQualifiedDate !== day) {
+    log.streakBefore = {
+      currentStreak: p.currentStreak,
+      longestStreak: p.longestStreak,
+      lastQualifiedDate: p.lastQualifiedDate,
+    };
+    p.currentStreak =
+      p.lastQualifiedDate === yesterday ? p.currentStreak + 1 : 1;
+    p.longestStreak = Math.max(p.longestStreak, p.currentStreak);
+    p.lastQualifiedDate = day;
+  } else if (!active && p.lastQualifiedDate === day) {
+    if (log.streakBefore) {
+      const before = log.streakBefore;
+      p.currentStreak = before.currentStreak;
+      p.longestStreak = before.longestStreak;
+      p.lastQualifiedDate = before.lastQualifiedDate;
+      delete log.streakBefore;
+      return;
+    }
+    p.currentStreak =
+      qualifies(state.dailyLogs[yesterday]) ||
+      state.dailyLogs[yesterday]?.protected ||
+      p.currentStreak > 1
+        ? Math.max(0, p.currentStreak - 1)
+        : 0;
+    p.lastQualifiedDate = p.currentStreak ? yesterday : null;
+  }
+}
+export function award(state, day, stat, xp, coins) {
+  const log = logFor(state, day);
+  state.profile.totalXp = Math.max(0, state.profile.totalXp + xp);
+  state.profile.coins = Math.max(0, state.profile.coins + coins);
+  state.stats[stat] = Math.max(0, state.stats[stat] + xp);
+  log.xpEarned = Math.max(0, log.xpEarned + xp);
+  log.coinsEarned = Math.max(0, log.coinsEarned + coins);
+}
+export function habitStreak(state, day, id) {
+  let streak = 0;
+  let cursor = state.dailyLogs[day]?.completedHabitIds.includes(id)
+    ? day
+    : addDaysToKey(day, -1);
+  while (state.dailyLogs[cursor]?.completedHabitIds.includes(id)) {
+    streak++;
+    cursor = addDaysToKey(cursor, -1);
+  }
+  return streak;
+}
+
+==================== FILE: C:\LifeOS\src\store\quests.js ====================
+
+import { getHabitReward, getTaskReward } from "../utils/gameMath.js";
+import { logFor, award, qualifies, updateQualification } from "./progress.js";
+import { notice, warn } from "./feedback.js";
+
+export function toggleQuest(ctx, type, id, expected) {
+  const { state, day } = ctx;
+  const habit = type === "toggleHabit";
+  const item = (habit ? state.habits : state.tasks).find((i) => i.id === id);
+  if (!item) return;
+  const key = habit ? "completedHabitIds" : "completedTaskIds";
+  const todayLog = logFor(state, day);
+  const done = habit ? todayLog[key].includes(id) : item.completed;
+  if (expected !== undefined && done === expected) return;
+  const originalDay =
+    done && !habit
+      ? (state.dailyLogs[item.completedDateKey]?.completedTaskIds.includes(
+          id,
+        ) &&
+          item.completedDateKey) ||
+        Object.keys(state.dailyLogs).find((d) =>
+          state.dailyLogs[d][key].includes(id),
+        ) ||
+        day
+      : day;
+  const log = logFor(state, originalDay);
+  const receipts = habit ? log.habitAwards : log.taskAwards;
+  const reward = (habit ? getHabitReward : getTaskReward)(item.difficulty);
+  const receipt = receipts[id] || {
+    day: originalDay,
+    title: item.title,
+    stat: item.stat,
+    xp: reward.xp,
+    coins: reward.coins,
+  };
+  if (done && receipt.unverifiedLegacy) {
+    return warn(
+      ctx,
+      "Bản cũ thiếu chi tiết thưởng của lần hoàn thành này. Đã giữ nguyên XP, Xu và trạng thái thói quen.",
+    );
+  }
+  if (done && state.profile.coins < receipt.coins)
+    return warn(
+      ctx,
+      `Cần ${receipt.coins} Xu để hoàn tác. Một phần Xu đã được sử dụng.`,
+    );
+  if (
+    done &&
+    (state.profile.totalXp < receipt.xp ||
+      state.stats[receipt.stat] < receipt.xp ||
+      log.xpEarned < receipt.xp ||
+      log.coinsEarned < receipt.coins)
+  ) {
+    return warn(
+      ctx,
+      "Số liệu cũ không đủ để hoàn tác phần thưởng này chính xác.",
+    );
+  }
+  const was = qualifies(log);
+  const sign = done ? -1 : 1;
+  if (done) delete receipts[id];
+  else receipts[id] = receipt;
+  log[key] = done ? log[key].filter((x) => x !== id) : [...log[key], id];
+  if (!habit)
+    Object.assign(item, {
+      completed: !done,
+      completedAt: done ? null : ctx.iso,
+      completedDateKey: done ? null : day,
+    });
+  award(
+    state,
+    originalDay,
+    receipt.stat,
+    sign * receipt.xp,
+    sign * receipt.coins,
+  );
+  if (habit) updateQualification(state, day, was);
+  ctx.sound = done ? "tick" : "success";
+  if (!done) {
+    ctx.vibrate = true;
+    notice(ctx, `+${reward.xp} ${item.stat} XP, +${reward.coins} Xu`);
+  }
+}
+
+==================== FILE: C:\LifeOS\src\store\schema.js ====================
+
+import { migrateAwards } from "./migrateAwards.js";
+import {
+  createInitialState,
+  createEmptyDailyLog,
+  TIMETABLE_DAYS,
+} from "../utils/seedData.js";
+import { isBirthdayDate, isDateKey as day } from "../utils/scheduleUtils.js";
+
+function requireValue(ok, field) {
+  if (!ok) throw new Error(`Dữ liệu không hợp lệ ở mục ${field}.`);
+}
+const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const number = (v) => Number.isSafeInteger(v) && v >= 0;
+const string = (v) => typeof v === "string";
+export const nonBlankText = (v) => string(v) && Boolean(v.trim());
+export const isPositiveInteger = (v) => number(v) && v > 0;
+export const isBudgetPeriodDays = (v) => isPositiveInteger(v) && v <= 3650;
+export const isReminderLeadMinutes = (v) => number(v) && v <= 120;
+export const isWaterGoal = isPositiveInteger;
+export const isTheme = (v) => ["dark", "light", "system"].includes(v);
+export const isHexHash = (v) => string(v) && /^[a-f0-9]{16,128}$/i.test(v);
+const isScoreNumber = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isPositiveScore = (v) => typeof v === "number" && Number.isFinite(v) && v > 0;
+const id = (v) =>
+  string(v) && v.trim() && !(v in Object.prototype) && v !== "prototype";
+const dateTime = (v) => string(v) && Number.isFinite(Date.parse(v));
+const isoTimestamp = (v) =>
+  dateTime(v) &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(v);
+const nullable = (predicate) => (v) => v === null || predicate(v);
+const stat = (v) => ["STR", "DIS", "INT"].includes(v);
+const bool = (v) => typeof v === "boolean";
+const timestamp = (v) =>
+  isoTimestamp(v) &&
+  day(v.slice(0, 10)) &&
+  /T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d/.test(v);
+const color = (v) => string(v) && /^#[a-f\d]{6}$/i.test(v);
+const countdownFields = {
+  title: nonBlankText,
+  targetDate: day,
+  createdAt: (value) => value === undefined || day(value),
+  pinned: bool,
+};
+export const isCountdown = (item) =>
+  record(item) &&
+  Object.entries(countdownFields).every(([key, test]) => test(item[key]));
+
+function fields(value, rules, label) {
+  requireValue(record(value), label);
+  for (const [key, test] of Object.entries(rules))
+    requireValue(test(value[key]), label + "." + key);
+}
+function rows(array, rules, name, defaults = {}) {
+  requireValue(Array.isArray(array), name);
+  const seen = new Set();
+  return array.map((row, i) => {
+    requireValue(record(row), name);
+    // Preserve the serialized field order so a read-only sync doesn't rewrite the snapshot.
+    const item = { ...row };
+    for (const [key, value] of Object.entries(defaults)) {
+      if (!Object.hasOwn(item, key)) item[key] = structuredClone(value);
+    }
+    fields(item, { id, ...rules }, name + "[" + i + "]");
+    requireValue(!seen.has(item.id), name + ".id");
+    seen.add(item.id);
+    return item;
+  });
+}
+
+const clockTime = (v) => string(v) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);
+const optionalClockTime = (v) => v === "" || clockTime(v);
+const scheduleCategory = (v) =>
+  ["study", "work", "personal", "health", "other"].includes(v);
+export const schedulePlanDefaults = {
+  startTime: "",
+  endTime: "",
+  category: "personal",
+  location: "",
+  note: "",
+  completed: false,
+  repeat: "none",
+  completedDates: [],
+};
+const schedulePlanFields = {
+  title: nonBlankText,
+  date: day,
+  startTime: optionalClockTime,
+  endTime: optionalClockTime,
+  category: scheduleCategory,
+  location: string,
+  note: string,
+  completed: bool,
+  repeat: (v) => ["none", "weekly", "monthly"].includes(v),
+  completedDates: (v) =>
+    Array.isArray(v) && v.every(day) && new Set(v).size === v.length,
+};
+export function isSchedulePlan(plan) {
+  if (!record(plan)) return false;
+  const candidate = { repeat: "none", completedDates: [], ...plan };
+  if (
+    !Object.entries(schedulePlanFields).every(([key, test]) =>
+      test(candidate[key]),
+    )
+  ) {
+    return false;
+  }
+  if (plan.endTime && !plan.startTime) return false;
+  if (plan.startTime && plan.endTime && plan.startTime >= plan.endTime) {
+    return false;
+  }
+  return true;
+}
+export function isTimetableLesson(lesson) {
+  return (
+    record(lesson) &&
+    string(lesson.subject) &&
+    Boolean(lesson.subject.trim()) &&
+    clockTime(lesson.startTime) &&
+    clockTime(lesson.endTime) &&
+    lesson.startTime < lesson.endTime &&
+    string(lesson.note)
+  );
+}
+
+function normalizeTimetable(value) {
+  requireValue(record(value), "timetable");
+  requireValue(
+    Object.keys(value).every((key) => TIMETABLE_DAYS.includes(key)),
+    "timetable",
+  );
+  return Object.fromEntries(
+    TIMETABLE_DAYS.map((key) => {
+      const label = `timetable.${key}`;
+      const lessons = rows(
+        Object.hasOwn(value, key) ? value[key] : [],
+        {},
+        label,
+      );
+      requireValue(lessons.every(isTimetableLesson), label);
+      return [key, lessons];
+    }),
+  );
+}
+
+const oneOf =
+  (...values) =>
+  (value) =>
+    values.includes(value);
+const webUrl = (value) =>
+  value === "" ||
+  (string(value) && /^https?:\/\/[^\s]+$/i.test(value) && URL.canParse(value));
+
+// Actions and backup imports use the same field definitions.
+export const entrySchemas = {
+  deadlines: {
+    defaults: {
+      priority: "medium",
+      subject: "",
+      note: "",
+      completed: false,
+      completedAt: null,
+    },
+    fields: {
+      title: nonBlankText,
+      dueDate: day,
+      priority: oneOf("low", "medium", "high"),
+      subject: string,
+      note: string,
+      completed: bool,
+      completedAt: nullable(timestamp),
+    },
+  },
+  workouts: {
+    fields: {
+      name: nonBlankText,
+      value: isPositiveInteger,
+      unit: (v) => nonBlankText(v) && v.trim().length <= 20,
+      loggedAt: timestamp,
+    },
+  },
+  transactions: {
+    fields: {
+      type: oneOf("expense", "income"),
+      amount: isPositiveInteger,
+      category: oneOf(
+        "transport",
+        "study",
+        "entertainment",
+        "shopping",
+        "bills",
+        "other",
+      ),
+      title: nonBlankText,
+      dateKey: day,
+      createdAt: timestamp,
+    },
+  },
+  debts: {
+    defaults: { note: "", settled: false, settledAt: null },
+    fields: {
+      direction: oneOf("lent", "borrowed"),
+      person: nonBlankText,
+      amount: isPositiveInteger,
+      note: string,
+      dateKey: day,
+      settled: bool,
+      settledAt: nullable(timestamp),
+    },
+  },
+  savingsGoals: {
+    defaults: { savedAmount: 0, note: "" },
+    fields: {
+      title: nonBlankText,
+      targetAmount: isPositiveInteger,
+      savedAmount: number,
+      note: string,
+    },
+  },
+  recurringChores: {
+    defaults: { lastDoneDate: null, note: "" },
+    fields: {
+      title: nonBlankText,
+      intervalDays: isPositiveInteger,
+      lastDoneDate: nullable(day),
+      note: string,
+    },
+  },
+  birthdays: {
+    defaults: { note: "" },
+    fields: {
+      name: nonBlankText,
+      month: (v) => isPositiveInteger(v) && v <= 12,
+      day: (v) => isPositiveInteger(v) && v <= 31,
+      note: string,
+    },
+    validate: isBirthdayDate,
+  },
+  vaultNotes: {
+    defaults: { content: "", url: "", tag: "other", pinned: false },
+    fields: {
+      title: nonBlankText,
+      content: string,
+      url: webUrl,
+      tag: oneOf("study", "idea", "watch", "doc", "other"),
+      pinned: bool,
+      updatedAt: timestamp,
+    },
+  },
+  examLogs: {
+    defaults: { mistakeNote: "" },
+    fields: {
+      subject: nonBlankText,
+      title: nonBlankText,
+      score: isScoreNumber,
+      maxScore: isPositiveScore,
+      dateKey: day,
+      mistakeNote: string,
+    },
+    validate: (item) => item.score <= item.maxScore,
+  },
+};
+
+export function normalizePrepLists(value, label = "prepLists") {
+  const lists = rows(value, { title: nonBlankText }, label);
+  return lists.map((list, i) => {
+    const items = rows(
+      list.items,
+      { text: nonBlankText, done: bool },
+      `${label}[${i}].items`,
+      { done: false },
+    );
+    return { ...list, items };
+  });
+}
+
+function normalizeEntries(name, value, label = name) {
+  const schema = entrySchemas[name];
+  const entries = rows(value, schema.fields, label, schema.defaults);
+  if (schema.validate) requireValue(entries.every(schema.validate), label);
+  return entries;
+}
+
+function normalizeLog(value, key) {
+  requireValue(day(key) && record(value), "dailyLogs." + key);
+  const emptyLog = createEmptyDailyLog();
+  const log = { ...emptyLog, ...value };
+  const ids = (arr) =>
+    Array.isArray(arr) && arr.every(id) && new Set(arr).size === arr.length;
+  fields(
+    log,
+    {
+      completedHabitIds: ids,
+      completedTaskIds: ids,
+      xpEarned: number,
+      coinsEarned: number,
+      focusMinutes: number,
+      focusByTag: record,
+      checkedInAt: nullable(isoTimestamp),
+      sleepMinutes: number,
+      sleepStartAt: nullable(timestamp),
+      sleepEndAt: nullable(timestamp),
+      waterCups: number,
+      waterRewarded: bool,
+    },
+    key,
+  );
+  log.workouts = normalizeEntries("workouts", log.workouts, key + ".workouts");
+  for (const name of ["supplements", "bedtimeChecklist"]) {
+    const defaults = emptyLog[name];
+    requireValue(record(log[name]), key + "." + name);
+    log[name] = { ...defaults, ...log[name] };
+    fields(
+      log[name],
+      Object.fromEntries(Object.keys(defaults).map((item) => [item, bool])),
+      key + "." + name,
+    );
+  }
+  for (const [tag, minutes] of Object.entries(log.focusByTag))
+    requireValue(id(tag) && number(minutes), key + ".focusByTag");
+  log.focusSessions = rows(
+    log.focusSessions,
+    {
+      tagId: id,
+      minutes: number,
+      isComplete: bool,
+      xp: number,
+      coins: number,
+      completedAt: dateTime,
+    },
+    key + ".focusSessions",
+  );
+  if (log.review !== null)
+    fields(
+      log.review,
+      {
+        mood: (v) => number(v) && v >= 1 && v <= 10,
+        highlight: string,
+        improvement: string,
+      },
+      key + ".review",
+    );
+  if (log.reflection !== null)
+    fields(
+      log.reflection,
+      {
+        energy: (v) => number(v) && v >= 1 && v <= 5,
+        highlight: string,
+        savedAt: timestamp,
+      },
+      key + ".reflection",
+    );
+  for (const keyName of ["habitAwards", "taskAwards"]) {
+    requireValue(record(log[keyName]), keyName);
+    for (const [itemId, receipt] of Object.entries(log[keyName])) {
+      requireValue(id(itemId), keyName);
+      fields(
+        receipt,
+        {
+          title: string,
+          stat,
+          day: (d) => d === key,
+          xp: number,
+          coins: number,
+        },
+        keyName,
+      );
+    }
+  }
+  if (log.streakBefore !== undefined)
+    fields(
+      log.streakBefore,
+      {
+        currentStreak: number,
+        longestStreak: number,
+        lastQualifiedDate: nullable(day),
+      },
+      "streakBefore",
+    );
+  if (log.protected !== undefined)
+    requireValue(bool(log.protected), "protected");
+  for (const session of log.focusSessions) {
+    if (session.tagName !== undefined)
+      requireValue(string(session.tagName), "tagName");
+    if (session.color !== undefined)
+      requireValue(color(session.color), "color");
+    if (session.deadlineId !== undefined && session.deadlineId !== null)
+      requireValue(id(session.deadlineId), "deadlineId");
+  }
+  return log;
+}
+export function normalizeBackup(input, today, calendarDate = today) {
+  requireValue(
+    record(input) && [undefined, 1, 2].includes(input.version),
+    "phiên bản",
+  );
+  for (const key of ["profile", "stats", "dailyLogs"])
+    requireValue(record(input[key]), key);
+  requireValue(number(input.profile.totalXp), "profile.totalXp");
+  fields(input.stats, { INT: number, STR: number, DIS: number }, "stats");
+  const seed = createInitialState(today);
+  if (input.settings !== undefined)
+    requireValue(record(input.settings), "settings");
+  const profile = { ...seed.profile, ...input.profile };
+  const settings = { ...seed.settings, ...input.settings };
+  fields(
+    profile,
+    {
+      name: string,
+      totalXp: number,
+      coins: number,
+      currentStreak: number,
+      longestStreak: number,
+      streakFreezes: number,
+      lastEvaluatedDate: nullable(day),
+      lastQualifiedDate: nullable(day),
+      sleepingSince: nullable(timestamp),
+    },
+    "profile",
+  );
+  fields(
+    settings,
+    {
+      resetHour: (h) => number(h) && h <= 6,
+      soundEnabled: bool,
+      notificationsEnabled: bool,
+      reminderLeadMinutes: isReminderLeadMinutes,
+      minimumViableMode: bool,
+      waterGoal: isWaterGoal,
+      weeklyBudget: isPositiveInteger,
+      budgetPeriodDays: isBudgetPeriodDays,
+      budgetConfigured: bool,
+      lastExportedAt: nullable(timestamp),
+      vaultPinHash: nullable(isHexHash),
+      theme: isTheme,
+    },
+    "settings",
+  );
+  const difficulty = (v) => ["easy", "medium", "hard"].includes(v);
+  const habits = rows(
+    input.habits,
+    { title: string, stat, difficulty, isMinimumViable: bool, icon: string },
+    "habits",
+    { difficulty: "medium", icon: "Sparkles", isMinimumViable: false },
+  );
+  const tags = rows(input.tags, { name: string, stat, color }, "tags", {
+    color: "#3B82F6",
+  });
+  requireValue(tags.length > 0, "tags");
+  const tasks = rows(
+    input.tasks === undefined ? [] : input.tasks,
+    {
+      title: string,
+      stat,
+      completed: bool,
+      completedAt: nullable(dateTime),
+      completedDateKey: nullable(day),
+      difficulty: (v) => difficulty(v) || v === "default",
+    },
+    "tasks",
+    {
+      completedAt: null,
+      completedDateKey: null,
+      completed: false,
+      difficulty: "default",
+    },
+  );
+  const rewards = rows(
+    input.rewards === undefined ? [] : input.rewards,
+    { title: string, cost: (v) => number(v) && v > 0 },
+    "rewards",
+  );
+  const redemptions = rows(
+    input.redemptions === undefined ? [] : input.redemptions,
+    { title: string, cost: number, redeemedAt: dateTime, dateKey: day },
+    "redemptions",
+  );
+  const dailyLogs = Object.fromEntries(
+    Object.entries(input.dailyLogs).map(([key, log]) => [
+      key,
+      normalizeLog(log, key),
+    ]),
+  );
+  for (const [day, log] of Object.entries(dailyLogs)) {
+    migrateAwards(day, log, habits, tasks, input.stats);
+  }
+  return {
+    version: 2,
+    profile,
+    settings,
+    stats: { ...input.stats },
+    habits,
+    tags,
+    tasks,
+    rewards,
+    redemptions,
+    ...Object.fromEntries(
+      Object.keys(entrySchemas)
+        .filter((name) => name !== "workouts")
+        .map((name) => [
+          name,
+          normalizeEntries(
+            name,
+            input[name] === undefined ? seed[name] : input[name],
+          ),
+        ]),
+    ),
+    countdowns: rows(
+      input.countdowns === undefined ? seed.countdowns : input.countdowns,
+      countdownFields,
+      "countdowns",
+      { createdAt: calendarDate },
+    ),
+    quickNotes: rows(
+      input.quickNotes === undefined ? seed.quickNotes : input.quickNotes,
+      { text: nonBlankText },
+      "quickNotes",
+    ),
+    schedulePlans: (() => {
+      const plans = rows(
+        input.schedulePlans === undefined
+          ? seed.schedulePlans
+          : input.schedulePlans,
+        schedulePlanFields,
+        "schedulePlans",
+        schedulePlanDefaults,
+      );
+      requireValue(plans.every(isSchedulePlan), "schedulePlans");
+      return plans;
+    })(),
+    timetable:
+      input.timetable === undefined
+        ? seed.timetable
+        : normalizeTimetable(input.timetable),
+    prepLists: normalizePrepLists(
+      input.prepLists === undefined ? seed.prepLists : input.prepLists,
+    ),
+    dailyLogs,
+  };
+}
+export function parseBackup(text, today, calendarDate = today) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("Tệp không phải JSON hợp lệ.");
+  }
+  return normalizeBackup(data, today, calendarDate);
+}
+
+==================== FILE: C:\LifeOS\src\store\storage.js ====================
+
+import { createInitialState } from "../utils/seedData.js";
+import { formatDateKey, getLogicalDateKey } from "../utils/dateUtils.js";
+import { normalizeBackup } from "./schema.js";
+import { normalizeTimer } from "./focus.js";
+
+export const STORAGE_KEY = "lifeos_state_v1";
+const LEGACY_TIMER = "lifeos_timer_v1";
+const DATABASE = "lifeos-coordination";
+const TABLE = "writers";
+let database;
+function openDatabase() {
+  if (!database) {
+    database = new Promise((resolve, reject) => {
+      const request = indexedDB.open(DATABASE, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore(TABLE);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          db.close();
+          database = undefined;
+        };
+        db.onclose = () => {
+          database = undefined;
+        };
+        resolve(db);
+      };
+      request.onerror = () => reject(request.error);
+    }).catch((error) => {
+      database = undefined;
+      throw error;
+    });
+  }
+  return database;
+}
+
+// Each writer reads the previous committed snapshot in the same IndexedDB transaction.
+// Storage events wake other tabs. The localStorage mirror remains available to legacy
+// exports and is only updated after the IndexedDB write request succeeds.
+export async function exclusive(job) {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TABLE, "readwrite");
+    const table = tx.objectStore(TABLE);
+    const load = table.get(STORAGE_KEY);
+    let value,
+      failure,
+      previous,
+      staged,
+      mirrored = false;
+    function abort(error) {
+      failure = error;
+      tx.abort();
+    }
+    load.onsuccess = () => {
+      try {
+        const canonical = load.result;
+        const source = window.localStorage;
+        const view = {
+          getItem: (key) =>
+            key === STORAGE_KEY && canonical !== undefined
+              ? canonical
+              : source.getItem(key),
+          setItem: (_, encoded) => {
+            staged = encoded;
+          },
+        };
+        value = job(view);
+        if (staged === undefined && canonical !== undefined) return;
+        // Seed the canonical record even if an existing mirror is already up to date.
+        const encoded = staged ?? source.getItem(STORAGE_KEY);
+        if (encoded == null) return;
+        const put = table.put(encoded, STORAGE_KEY);
+        if (staged !== undefined)
+          put.onsuccess = () => {
+            try {
+              previous = canonical ?? source.getItem(STORAGE_KEY);
+              source.setItem(STORAGE_KEY, staged);
+              mirrored = true;
+            } catch (error) {
+              abort(error);
+            }
+          };
+      } catch (error) {
+        abort(error);
+      }
+    };
+    tx.oncomplete = () => resolve(value);
+    tx.onabort = () => {
+      if (mirrored) {
+        try {
+          const storage = window.localStorage;
+          if (storage.getItem(STORAGE_KEY) === staged) {
+            if (previous === null) storage.removeItem(STORAGE_KEY);
+            else storage.setItem(STORAGE_KEY, previous);
+          }
+        } catch {
+          /* The prior IndexedDB snapshot is still authoritative. */
+        }
+      }
+      reject(failure || tx.error || new Error("Ghi dữ liệu bị gián đoạn."));
+    };
+  });
+}
+export function fresh(now) {
+  const state = createInitialState(getLogicalDateKey(new Date(now)));
+  state.version = 2;
+  return { state, timer: normalizeTimer(null, state.tags) };
+}
+export function readSnapshot(storage, now) {
+  const raw = storage.getItem(STORAGE_KEY);
+  const data = raw === null ? fresh(now).state : JSON.parse(raw);
+  const date = new Date(now);
+  const state = normalizeBackup(
+    data,
+    getLogicalDateKey(date),
+    formatDateKey(date),
+  );
+  let timer = data.timer;
+  if (raw && data.version !== 2 && !timer) {
+    try {
+      timer = JSON.parse(storage.getItem(LEGACY_TIMER));
+    } catch {
+      timer = null;
+    }
+  }
+  return { state, timer: normalizeTimer(timer, state.tags) };
+}
+// Timers and earned rewards share one atomic localStorage write.
+export function transact({ lock, clock, reduce, command }) {
+  return lock((transactionStorage) => {
+    const now = clock();
+    let before;
+    try {
+      before = readSnapshot(transactionStorage, now);
+    } catch (error) {
+      if (!["importData", "resetAllData"].includes(command.type)) throw error;
+      before = fresh(now);
+    }
+    const result = reduce(before, command, now);
+    const encoded = JSON.stringify({ ...result.state, timer: result.timer });
+    if (transactionStorage.getItem(STORAGE_KEY) !== encoded)
+      transactionStorage.setItem(STORAGE_KEY, encoded);
+    return result;
+  });
+}
+
+==================== FILE: C:\LifeOS\src\utils\ambientSound.js ====================
+
+let ambientCtx = null;
+let activeNodes = null;
+let currentMode = "off";
+let currentVolume = 0.25;
+
+function getAudioContext() {
+  if (typeof window === "undefined") return null;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return null;
+  if (!ambientCtx) {
+    ambientCtx = new AudioContextClass();
+  }
+  if (ambientCtx.state === "suspended") {
+    ambientCtx.resume().catch(() => {});
+  }
+  return ambientCtx;
+}
+
+export function isAmbientSupported() {
+  if (typeof window === "undefined") return false;
+  return Boolean(window.AudioContext || window.webkitAudioContext);
+}
+
+function createNoiseBuffer(ctx, mode) {
+  const sampleRate = ctx.sampleRate || 44100;
+  const length = sampleRate * 2;
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  const output = buffer.getChannelData(0);
+
+  if (mode === "brown") {
+    let lastOut = 0;
+    for (let i = 0; i < length; i += 1) {
+      const white = Math.random() * 2 - 1;
+      lastOut = (lastOut + 0.02 * white) / 1.02;
+      output[i] = Math.max(-1, Math.min(1, lastOut * 3.5));
+    }
+    return buffer;
+  }
+
+  // Pink-weighted noise for gentle rain synthesis.
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  for (let i = 0; i < length; i += 1) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99765 * b0 + white * 0.099046;
+    b1 = 0.963 * b1 + white * 0.2965164;
+    b2 = 0.57 * b2 + white * 1.0526913;
+    output[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.1848) * 0.18));
+  }
+  return buffer;
+}
+
+export function stopAmbientSound() {
+  currentMode = "off";
+  if (!activeNodes) return;
+  try {
+    activeNodes.source.stop();
+  } catch {
+    // Ignore stop errors if source has already finished.
+  }
+  try {
+    activeNodes.source.disconnect();
+    activeNodes.filter.disconnect();
+    activeNodes.gain.disconnect();
+  } catch {
+    // Ignore disconnect errors on restricted contexts.
+  }
+  activeNodes = null;
+}
+
+export function setAmbientVolume(volume) {
+  const safe = Math.max(0, Math.min(1, Number(volume) || 0));
+  currentVolume = safe;
+  if (activeNodes && ambientCtx) {
+    activeNodes.gain.gain.setTargetAtTime(safe * 0.35, ambientCtx.currentTime, 0.02);
+  }
+}
+
+export function startAmbientSound(mode, volume = currentVolume) {
+  if (mode !== "rain" && mode !== "brown") {
+    stopAmbientSound();
+    return false;
+  }
+  const safeVolume = Math.max(0, Math.min(1, Number(volume) || 0));
+  currentVolume = safeVolume;
+
+  if (currentMode === mode && activeNodes) {
+    setAmbientVolume(safeVolume);
+    return true;
+  }
+
+  stopAmbientSound();
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return false;
+    const source = ctx.createBufferSource();
+    source.buffer = createNoiseBuffer(ctx, mode);
+    source.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    if (mode === "rain") {
+      filter.type = "bandpass";
+      filter.frequency.value = 1100;
+      filter.Q.value = 0.65;
+    } else {
+      filter.type = "lowpass";
+      filter.frequency.value = 340;
+      filter.Q.value = 0.5;
+    }
+
+    const gain = ctx.createGain();
+    gain.gain.value = safeVolume * 0.35;
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    source.start(0);
+
+    activeNodes = { source, filter, gain };
+    currentMode = mode;
+    return true;
+  } catch {
+    activeNodes = null;
+    currentMode = "off";
+    return false;
+  }
+}
+
+==================== FILE: C:\LifeOS\src\utils\dateUtils.js ====================
+
+const pad2 = (num) => String(num).padStart(2, "0");
+
+/**
+ * Format a Date object into local YYYY-MM-DD without UTC timezone drift.
+ */
+export function formatDateKey(date) {
+  const year = date.getFullYear();
+  const month = pad2(date.getMonth() + 1);
+  const day = pad2(date.getDate());
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Compute logical date key (YYYY-MM-DD) accounting for resetHour (default 4 AM).
+ * If current local hour < resetHour, it counts as the previous calendar day.
+ */
+export function getLogicalDateKey(date = new Date(), resetHour = 4) {
+  const safeResetHour = Math.min(6, Math.max(0, Number(resetHour) || 0));
+  const d = new Date(date.getTime());
+  if (d.getHours() < safeResetHour) {
+    d.setDate(d.getDate() - 1);
+  }
+  return formatDateKey(d);
+}
+
+/**
+ * Parse a YYYY-MM-DD string into a local Date anchored at 12:00 PM (DST-safe).
+ */
+export function parseDateKey(dateKey) {
+  if (typeof dateKey !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return new Date();
+  }
+  const [year, month, day] = dateKey.split("-").map(Number);
+  return new Date(year, month - 1, day, 12, 0, 0, 0);
+}
+
+/**
+ * Add (or subtract) calendar days from a YYYY-MM-DD key.
+ */
+export function addDaysToKey(dateKey, days) {
+  const d = parseDateKey(dateKey);
+  d.setDate(d.getDate() + days);
+  return formatDateKey(d);
+}
+
+/**
+ * Signed integer day difference: endKey - startKey.
+ */
+export function diffDaysBetweenKeys(startKey, endKey) {
+  const start = parseDateKey(startKey);
+  const end = parseDateKey(endKey);
+  const msPerDay = 24 * 60 * 60 * 1000;
+  return Math.round((end.getTime() - start.getTime()) / msPerDay);
+}
+
+/**
+ * Return an array of N date keys ending with anchorKey (oldest -> newest).
+ */
+export function getLastNDaysKeys(n, anchorKey) {
+  const keys = [];
+  for (let i = n - 1; i >= 0; i -= 1) {
+    keys.push(addDaysToKey(anchorKey, -i));
+  }
+  return keys;
+}
+
+/**
+ * Format YYYY-MM-DD for UI display (e.g., "27/11/2026" or short "27/11").
+ */
+export function formatDisplayDate(dateKey, short = false) {
+  if (typeof dateKey !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return dateKey || "";
+  }
+  const [year, month, day] = dateKey.split("-");
+  return short ? `${day}/${month}` : `${day}/${month}/${year}`;
+}
+
+/**
+ * Get short Vietnamese weekday label from a YYYY-MM-DD key.
+ */
+export function getWeekdayShort(dateKey) {
+  const labels = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+  const d = parseDateKey(dateKey);
+  return labels[d.getDay()] || "";
+}
+
+==================== FILE: C:\LifeOS\src\utils\financeStats.js ====================
+
+import { formatDateKey, getLastNDaysKeys } from "./dateUtils.js";
+
+export const FINANCE_CATEGORY_LABELS = {
+  transport: "Đi lại",
+  study: "Học tập",
+  entertainment: "Giải trí",
+  shopping: "Mua sắm",
+  bills: "Hóa đơn",
+  other: "Khác",
+};
+
+export function computeCategoryBreakdown(
+  transactions = [],
+  daysCount = 7,
+  anchorDateKey = formatDateKey(new Date()),
+) {
+  const days = new Set(getLastNDaysKeys(daysCount, anchorDateKey));
+  const totals = new Map();
+  let totalExpense = 0;
+
+  for (const entry of transactions) {
+    if (entry.type !== "expense" || !days.has(entry.dateKey)) continue;
+    const category = FINANCE_CATEGORY_LABELS[entry.category]
+      ? entry.category
+      : "other";
+    totals.set(category, (totals.get(category) ?? 0) + entry.amount);
+    totalExpense += entry.amount;
+  }
+
+  const categories = [...totals.entries()]
+    .map(([category, amount]) => ({
+      category,
+      label: FINANCE_CATEGORY_LABELS[category],
+      amount,
+      percent: totalExpense > 0 ? Math.round((100 * amount) / totalExpense) : 0,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  return { totalExpense, categories };
+}
+
+==================== FILE: C:\LifeOS\src\utils\gameMath.js ====================
+
+export const STAT_META = {
+  INT: {
+    key: "INT",
+    label: "Trí tuệ",
+    short: "INT",
+    color: "#3B82F6",
+    bgClass: "bg-blue-500/15",
+    textClass: "text-blue-400",
+    borderClass: "border-blue-500/30",
+    barClass: "bg-[#3B82F6]",
+  },
+  STR: {
+    key: "STR",
+    label: "Thể lực",
+    short: "STR",
+    color: "#F97316",
+    bgClass: "bg-orange-500/15",
+    textClass: "text-orange-400",
+    borderClass: "border-orange-500/30",
+    barClass: "bg-[#F97316]",
+  },
+  DIS: {
+    key: "DIS",
+    label: "Kỷ luật",
+    short: "DIS",
+    color: "#A855F7",
+    bgClass: "bg-purple-500/15",
+    textClass: "text-purple-400",
+    borderClass: "border-purple-500/30",
+    barClass: "bg-[#A855F7]",
+  },
+};
+
+export const DIFFICULTY_REWARDS = {
+  easy: { xp: 15, coins: 10, label: "Dễ" },
+  medium: { xp: 30, coins: 15, label: "Vừa" },
+  hard: { xp: 50, coins: 25, label: "Khó" },
+};
+
+export const TASK_REWARDS = {
+  default: { xp: 20, coins: 10, label: "Chuẩn" },
+  easy: { xp: 15, coins: 10, label: "Dễ" },
+  medium: { xp: 30, coins: 15, label: "Vừa" },
+  hard: { xp: 50, coins: 25, label: "Khó" },
+};
+
+export const DAILY_REVIEW_REWARD = {
+  stat: "DIS",
+  xp: 15,
+  coins: 10,
+};
+export const DAILY_CHECK_IN_REWARD = { stat: "DIS", xp: 10, coins: 5 };
+export const DAILY_WATER_REWARD = { stat: "STR", xp: 10, coins: 5 };
+
+export const STREAK_FREEZE_PRICE = 100;
+export const MIN_EARLY_COMPLETE_MINUTES = 5;
+export const STREAK_MIN_FOCUS_MINUTES = 15;
+
+/**
+ * Total cumulative XP required to reach level N (N >= 1).
+ * Formula: floor(100 * (n - 1)^1.5)
+ */
+export function xpForLevel(n) {
+  if (n <= 1) return 0;
+  return Math.floor(100 * Math.pow(n - 1, 1.5));
+}
+
+/**
+ * Derive level and progress directly from totalXp so undo/rollback is always exact.
+ */
+export function getLevelInfo(totalXp) {
+  const safeXp = Math.max(0, Math.floor(Number(totalXp) || 0));
+  let level = 1;
+
+  while (safeXp >= xpForLevel(level + 1)) {
+    level += 1;
+    if (level >= 999) break;
+  }
+
+  const currentLevelBase = xpForLevel(level);
+  const nextLevelBase = xpForLevel(level + 1);
+  const currentLevelXp = safeXp - currentLevelBase;
+  const nextLevelXp = Math.max(1, nextLevelBase - currentLevelBase);
+  const progressPercent = Math.min(
+    100,
+    Math.max(0, Math.round((currentLevelXp / nextLevelXp) * 100))
+  );
+
+  return {
+    level,
+    totalXp: safeXp,
+    currentLevelXp,
+    nextLevelXp,
+    progressPercent,
+  };
+}
+
+/**
+ * Calculate Focus session rewards.
+ * 1 XP/minute + 20% bonus XP if completed in full; Coins = ceil(minutes * 0.5).
+ */
+export function calculateFocusRewards(minutes, isComplete = true) {
+  const safeMinutes = Math.max(0, Math.floor(Number(minutes) || 0));
+  if (safeMinutes === 0) {
+    return { baseXp: 0, bonusXp: 0, totalXp: 0, coins: 0 };
+  }
+  const baseXp = safeMinutes;
+  const bonusXp = isComplete ? Math.round(baseXp * 0.2) : 0;
+  const totalXp = baseXp + bonusXp;
+  const coins = Math.ceil(safeMinutes * 0.5);
+  return { baseXp, bonusXp, totalXp, coins };
+}
+
+export function getHabitReward(difficulty = "medium") {
+  return DIFFICULTY_REWARDS[difficulty] || DIFFICULTY_REWARDS.medium;
+}
+
+export function getTaskReward(difficulty = "default") {
+  return TASK_REWARDS[difficulty] || TASK_REWARDS.default;
+}
+
+==================== FILE: C:\LifeOS\src\utils\icsExport.js ====================
+
+import { addDaysToKey, formatDateKey } from "./dateUtils.js";
+
+function escapeIcsText(value = "") {
+  return String(value)
+    .replace(/\\/g, "\\\\")
+    .replace(/\r\n|[\r\n]/g, "\\n")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,");
+}
+
+function formatIcsDate(dateKey) {
+  return dateKey.replace(/-/g, "");
+}
+
+function foldLine(line) {
+  // RFC 5545 counts UTF-8 octets, including the continuation space.
+  let result = "";
+  let bytes = 0;
+  const encoder = new TextEncoder();
+  for (const char of line) {
+    if ((char < " " && char !== "\t") || char === "\u007f") continue;
+    const size = encoder.encode(char).length;
+    if (bytes + size > 75) {
+      result += "\r\n ";
+      bytes = 1;
+    }
+    result += char;
+    bytes += size;
+  }
+  return result;
+}
+
+function formatIcsTimestamp(date = new Date()) {
+  return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+}
+
+function resolveEndSchedule(plan) {
+  let endDate = plan.date;
+  let endTime = plan.endTime;
+  if (plan.startTime && !endTime) {
+    const [hour, minute] = plan.startTime.split(":");
+    if (hour === "23") endDate = addDaysToKey(plan.date, 1);
+    endTime = String((Number(hour) + 1) % 24).padStart(2, "0") + ":" + minute;
+  }
+  return { endDate, endTime };
+}
+
+export function getExportablePlans(plans, now = new Date()) {
+  const today = formatDateKey(now);
+  const clock = now.toTimeString().slice(0, 5);
+  return plans.filter((plan) => {
+    if (plan.repeat === "weekly" || plan.repeat === "monthly") return true;
+    if (plan.completed) return false;
+    const { endDate, endTime } = resolveEndSchedule(plan);
+    return endDate > today || (endDate === today && (!endTime || endTime > clock));
+  });
+}
+
+export const getExportableSchedulePlans = getExportablePlans;
+
+export function buildScheduleIcs(plans, now = new Date()) {
+  const stamp = formatIcsTimestamp(now);
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//LifeOS//Schedule//VI",
+    "CALSCALE:GREGORIAN",
+  ];
+
+  for (const plan of getExportablePlans(plans, now)) {
+    const { endDate, endTime } = resolveEndSchedule(plan);
+    const dateDigits = formatIcsDate(plan.date);
+    lines.push("BEGIN:VEVENT");
+    lines.push(`UID:${escapeIcsText(plan.id)}@lifeos.local`);
+    lines.push(`DTSTAMP:${stamp}`);
+
+    if (plan.startTime) {
+      const startDigits = `${plan.startTime.replace(":", "")}00`;
+      const endDigits = endTime.replace(":", "") + "00";
+      lines.push(`DTSTART:${dateDigits}T${startDigits}`);
+      lines.push(`DTEND:${formatIcsDate(endDate)}T${endDigits}`);
+    } else {
+      const nextDateDigits = formatIcsDate(addDaysToKey(plan.date, 1));
+      lines.push(`DTSTART;VALUE=DATE:${dateDigits}`);
+      lines.push(`DTEND;VALUE=DATE:${nextDateDigits}`);
+    }
+
+    if (plan.repeat === "weekly" || plan.repeat === "monthly")
+      lines.push(`RRULE:FREQ=${plan.repeat.toUpperCase()}`);
+    lines.push(`SUMMARY:${escapeIcsText(plan.title)}`);
+    if (plan.location) {
+      lines.push(`LOCATION:${escapeIcsText(plan.location)}`);
+    }
+    if (plan.note) {
+      lines.push(`DESCRIPTION:${escapeIcsText(plan.note)}`);
+    }
+    lines.push("END:VEVENT");
+  }
+
+  lines.push("END:VCALENDAR");
+  return `${lines.map(foldLine).join("\r\n")}\r\n`;
+}
+
+export function downloadScheduleIcs(plans, filename = "lifeos-lich-trinh.ics") {
+  const content = buildScheduleIcs(plans);
+  const blob = new Blob([content], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+==================== FILE: C:\LifeOS\src\utils\notifications.js ====================
+
+import { formatDateKey, getLogicalDateKey } from "./dateUtils.js";
+import {
+  daysUntilBirthday,
+  getChoreStatus,
+  getPlansForDate,
+  isPlanCompletedOn,
+} from "./scheduleUtils.js";
+import { TIMETABLE_DAYS } from "./seedData.js";
+
+const DELIVERED_KEY = "lifeos_notified_reminders_v1";
+const MAX_DELIVERED_KEYS = 120;
+
+export const REMINDER_LEAD_OPTIONS = [0, 5, 15, 30, 60];
+
+export function isNotificationSupported() {
+  return typeof window !== "undefined" && "Notification" in window;
+}
+
+export function getNotificationPermission() {
+  if (!isNotificationSupported()) return "unsupported";
+  return window.Notification.permission || "default";
+}
+
+export function isIosDevice() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+}
+
+export function isStandalonePwa() {
+  if (typeof window === "undefined") return false;
+  return (
+    Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches) ||
+    window.navigator?.standalone === true
+  );
+}
+
+export async function requestNotificationPermission() {
+  if (!isNotificationSupported()) return "unsupported";
+  const current = getNotificationPermission();
+  if (current === "granted" || current === "denied") return current;
+  try {
+    return await window.Notification.requestPermission();
+  } catch {
+    return getNotificationPermission();
+  }
+}
+
+export async function sendDeviceNotification({
+  title,
+  body = "",
+  tag = "lifeos-reminder",
+}) {
+  if (!isNotificationSupported() || getNotificationPermission() !== "granted") {
+    return false;
+  }
+  const options = {
+    body,
+    tag,
+    icon: "/icon.svg",
+    badge: "/icon.svg",
+  };
+  try {
+    if ("serviceWorker" in navigator && navigator.serviceWorker) {
+      const registration =
+        (await navigator.serviceWorker.getRegistration?.()) ??
+        (navigator.serviceWorker.controller ? await navigator.serviceWorker.ready : null);
+      if (registration?.showNotification) {
+        await registration.showNotification(title, options);
+        return true;
+      }
+    }
+  } catch {
+    // Fall back to direct window.Notification when service worker is unavailable.
+  }
+  try {
+    new window.Notification(title, options);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseTimeOnDate(now, time) {
+  if (!time || !/^\d{2}:\d{2}$/.test(time)) return null;
+  const [hour, minute] = time.split(":").map(Number);
+  const date = new Date(now);
+  date.setHours(hour, minute, 0, 0);
+  return +date;
+}
+
+export function readDeliveredReminderKeys(storage = window?.localStorage) {
+  try {
+    const raw = storage?.getItem?.(DELIVERED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeDeliveredReminderKeys(keys, storage = window?.localStorage) {
+  try {
+    const list = [...keys].slice(-MAX_DELIVERED_KEYS);
+    storage?.setItem?.(DELIVERED_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore quota errors on private browsing tabs.
+  }
+}
+
+/**
+ * Compute all due device notifications at `nowMs` without duplicating `deliveredKeys`.
+ */
+export function collectDueReminders(state, nowMs, deliveredKeys = new Set()) {
+  if (!state?.settings?.notificationsEnabled) return [];
+  const now = new Date(nowMs);
+  const resetHour = state.settings.resetHour ?? 4;
+  const leadMinutes = state.settings.reminderLeadMinutes ?? 15;
+  const leadMs = leadMinutes * 60000;
+  const calendarTodayKey = formatDateKey(now);
+  const activeTodayKey = getLogicalDateKey(now, resetHour);
+  const due = [];
+
+  const pushIfNew = (item) => {
+    if (!deliveredKeys.has(item.key)) due.push(item);
+  };
+
+  // 1. Upcoming timetable lessons within lead window (up to 5 minutes past start)
+  const dayKey = TIMETABLE_DAYS[(now.getDay() + 6) % 7];
+  const lessons = state.timetable?.[dayKey] || [];
+  for (const lesson of lessons) {
+    const startMs = parseTimeOnDate(now, lesson.startTime);
+    if (startMs === null) continue;
+    if (nowMs >= startMs - leadMs && nowMs <= startMs + 5 * 60000) {
+      const minutesLeft = Math.max(0, Math.round((startMs - nowMs) / 60000));
+      pushIfNew({
+        key: `lesson:${calendarTodayKey}:${lesson.id}:${lesson.startTime}`,
+        title:
+          minutesLeft > 0
+            ? `Sắp tới giờ học (${minutesLeft} phút nữa)`
+            : "Đến giờ học",
+        body: `${lesson.subject} · ${lesson.startTime}–${lesson.endTime}`,
+        tag: `lifeos-lesson-${lesson.id}`,
+      });
+    }
+  }
+
+  // 2. Upcoming timed schedule plans today within lead window
+  const todayPlans = getPlansForDate(state.schedulePlans || [], activeTodayKey);
+  for (const plan of todayPlans) {
+    if (isPlanCompletedOn(plan, activeTodayKey) || !plan.startTime) continue;
+    const startMs = parseTimeOnDate(now, plan.startTime);
+    if (startMs === null) continue;
+    if (nowMs >= startMs - leadMs && nowMs <= startMs + 5 * 60000) {
+      const minutesLeft = Math.max(0, Math.round((startMs - nowMs) / 60000));
+      pushIfNew({
+        key: `plan:${activeTodayKey}:${plan.id}:${plan.startTime}`,
+        title:
+          minutesLeft > 0
+            ? `Sắp tới kế hoạch (${minutesLeft} phút nữa)`
+            : "Đến giờ thực hiện kế hoạch",
+        body: `${plan.title} · ${plan.startTime}`,
+        tag: `lifeos-plan-${plan.id}`,
+      });
+    }
+  }
+
+  // 3. Urgent / overdue uncompleted deadlines (daily summary)
+  const urgentDeadlines = (state.deadlines || [])
+    .filter((item) => !item.completed && item.dueDate <= activeTodayKey)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  if (urgentDeadlines.length > 0) {
+    pushIfNew({
+      key: `deadlines:${activeTodayKey}:${urgentDeadlines.length}`,
+      title: `Deadline cần xử lý (${urgentDeadlines.length})`,
+      body:
+        urgentDeadlines.length === 1
+          ? urgentDeadlines[0].title
+          : `${urgentDeadlines[0].title} và ${urgentDeadlines.length - 1} mục khác`,
+      tag: `lifeos-deadlines-${activeTodayKey}`,
+    });
+  }
+
+  // 4. Recurring chores due today (daily summary)
+  const dueChores = (state.recurringChores || []).filter(
+    (chore) => getChoreStatus(chore, calendarTodayKey).isDue,
+  );
+  if (dueChores.length > 0) {
+    pushIfNew({
+      key: `chores:${calendarTodayKey}:${dueChores.length}`,
+      title: `Việc định kỳ tới hạn (${dueChores.length})`,
+      body:
+        dueChores.length === 1
+          ? dueChores[0].title
+          : `${dueChores[0].title} và ${dueChores.length - 1} việc khác`,
+      tag: `lifeos-chores-${calendarTodayKey}`,
+    });
+  }
+
+  // 5. Birthdays today
+  for (const entry of state.birthdays || []) {
+    if (daysUntilBirthday(entry, calendarTodayKey) === 0) {
+      pushIfNew({
+        key: `birthday:${calendarTodayKey}:${entry.id}`,
+        title: "Sinh nhật hôm nay",
+        body: `Hôm nay là sinh nhật ${entry.name}`,
+        tag: `lifeos-birthday-${entry.id}`,
+      });
+    }
+  }
+
+  // 6. Bedtime reminder from 22:00 if not currently sleeping
+  if (now.getHours() >= 22 && !state.profile?.sleepingSince) {
+    pushIfNew({
+      key: `bedtime:${activeTodayKey}`,
+      title: "Đến giờ nghỉ ngơi",
+      body: "Đã qua 22:00. Hoàn tất checklist trước khi ngủ và bấm Đi ngủ nhé.",
+      tag: `lifeos-bedtime-${activeTodayKey}`,
+    });
+  }
+
+  return due;
+}
+
+/**
+ * Summarize today's active reminder items for the Reminder modal and manual digest push.
+ */
+export function buildTodayReminderPreview(state, nowMs = Date.now()) {
+  const now = new Date(nowMs);
+  const resetHour = state?.settings?.resetHour ?? 4;
+  const calendarTodayKey = formatDateKey(now);
+  const activeTodayKey = getLogicalDateKey(now, resetHour);
+  const dayKey = TIMETABLE_DAYS[(now.getDay() + 6) % 7];
+
+  const lessons = [...(state?.timetable?.[dayKey] || [])]
+    .filter((lesson) => {
+      const endMs = parseTimeOnDate(now, lesson.endTime || lesson.startTime);
+      return endMs === null || endMs >= nowMs;
+    })
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+  const plans = getPlansForDate(state?.schedulePlans || [], activeTodayKey).filter(
+    (plan) => !isPlanCompletedOn(plan, activeTodayKey),
+  );
+
+  const deadlines = (state?.deadlines || [])
+    .filter((item) => !item.completed && item.dueDate <= activeTodayKey)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+  const chores = (state?.recurringChores || []).filter(
+    (chore) => getChoreStatus(chore, calendarTodayKey).isDue,
+  );
+
+  const birthdays = (state?.birthdays || []).filter(
+    (entry) => daysUntilBirthday(entry, calendarTodayKey) === 0,
+  );
+
+  return { lessons, plans, deadlines, chores, birthdays };
+}
+
+export function buildDailyDigestBody(preview) {
+  const parts = [];
+  if (preview.deadlines.length)
+    parts.push(`${preview.deadlines.length} deadline`);
+  if (preview.plans.length)
+    parts.push(`${preview.plans.length} kế hoạch`);
+  if (preview.lessons.length)
+    parts.push(`${preview.lessons.length} tiết học`);
+  if (preview.chores.length)
+    parts.push(`${preview.chores.length} việc định kỳ`);
+  if (preview.birthdays.length)
+    parts.push(`${preview.birthdays.length} sinh nhật`);
+  if (parts.length === 0) return "";
+  return `Hôm nay có: ${parts.join(", ")}.`;
+}
+
+export const PERMISSION_STATUS = {
+  granted: { label: "Đã cấp quyền", tone: "emerald" },
+  denied: { label: "Đang bị chặn", tone: "rose" },
+  default: { label: "Chưa cấp quyền", tone: "amber" },
+  unsupported: { label: "Không hỗ trợ", tone: "zinc" },
+};
+
+export async function ensureNotificationPermission() {
+  if (!isNotificationSupported()) {
+    return { ok: false, permission: "unsupported", message: "Trình duyệt hiện tại chưa hỗ trợ Web Notification." };
+  }
+  const permission = await requestNotificationPermission();
+  if (permission === "granted") {
+    return { ok: true, permission, message: "Thiết bị đã sẵn sàng nhận thông báo nhắc nhở." };
+  }
+  if (permission === "denied") {
+    return {
+      ok: false,
+      permission,
+      message: "Thông báo đang bị chặn. Hãy mở quyền Thông báo cho LifeOS trong cài đặt trình duyệt/thiết bị.",
+    };
+  }
+  return {
+    ok: false,
+    permission,
+    message: "Bạn chưa cho phép gửi thông báo trên thiết bị.",
+  };
+}
+
+==================== FILE: C:\LifeOS\src\utils\pinHash.js ====================
+
+export function isValidPin(pin) {
+  return typeof pin === "string" && /^\d{4}$/.test(pin);
+}
+
+function fallbackPinHash(input) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const part2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  const part3 = ((h1 ^ h2) >>> 0).toString(16).padStart(8, "0");
+  const part4 = (Math.imul(h1 ^ 0xa5a5a5a5, h2 | 1) >>> 0)
+    .toString(16)
+    .padStart(8, "0");
+  return `${part1}${part2}${part3}${part4}`;
+}
+
+export async function hashVaultPin(pin) {
+  if (!isValidPin(pin)) {
+    throw new Error("Mã PIN phải gồm đúng 4 chữ số.");
+  }
+  const salted = `lifeos-vault-pin:${pin}`;
+  if (globalThis.crypto?.subtle && typeof TextEncoder !== "undefined") {
+    const bytes = new TextEncoder().encode(salted);
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+  }
+  return fallbackPinHash(salted);
+}
+
+export async function verifyVaultPin(pin, expectedHash) {
+  if (!isValidPin(pin) || typeof expectedHash !== "string") return false;
+  if (expectedHash.length === 32) {
+    return fallbackPinHash(`lifeos-vault-pin:${pin}`) === expectedHash;
+  }
+  const actual = await hashVaultPin(pin);
+  return actual === expectedHash;
+}
+
+==================== FILE: C:\LifeOS\src\utils\pwaUpdate.js ====================
+
+// The UI can ask detail.worker to SKIP_WAITING after the user accepts the update.
+export function watchForUpdate(registration) {
+  let announced;
+  function announceWaiting() {
+    const worker = registration.waiting;
+    if (!registration.active || !worker || worker === announced) return;
+    announced = worker;
+    window.dispatchEvent(
+      new CustomEvent("lifeos:sw-update", {
+        detail: { registration, worker },
+      }),
+    );
+  }
+  function watchInstalling() {
+    const worker = registration.installing;
+    if (worker) {
+      const onStateChange = () => {
+        if (worker.state === "installed") announceWaiting();
+        if (worker.state !== "installing") {
+          worker.removeEventListener("statechange", onStateChange);
+        }
+      };
+      worker.addEventListener("statechange", onStateChange);
+    }
+    announceWaiting();
+  }
+  registration.addEventListener("updatefound", watchInstalling);
+  watchInstalling();
+}
+
+==================== FILE: C:\LifeOS\src\utils\scheduleUtils.js ====================
+
+import {
+  addDaysToKey,
+  diffDaysBetweenKeys,
+  formatDateKey,
+  parseDateKey,
+} from "./dateUtils.js";
+
+export function isDateKey(value) {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    formatDateKey(parseDateKey(value)) === value
+  );
+}
+
+export function occursOnDate(plan, dateKey) {
+  if (!isDateKey(dateKey) || !isDateKey(plan.date) || dateKey < plan.date)
+    return false;
+  if (plan.repeat === "weekly")
+    return parseDateKey(plan.date).getDay() === parseDateKey(dateKey).getDay();
+  if (plan.repeat === "monthly") return plan.date.slice(8) === dateKey.slice(8);
+  return plan.date === dateKey;
+}
+
+export function isPlanCompletedOn(plan, dateKey) {
+  if (plan.repeat === "weekly" || plan.repeat === "monthly")
+    return Boolean(plan.completedDates?.includes(dateKey));
+  return Boolean(plan.completed);
+}
+
+export function getPlansForDate(plans, dateKey) {
+  return plans
+    .filter((plan) => occursOnDate(plan, dateKey))
+    .sort((a, b) => {
+      // Match the agenda: timed entries first, then all-day entries by title.
+      if (a.startTime && b.startTime)
+        return a.startTime.localeCompare(b.startTime);
+      if (a.startTime) return -1;
+      if (b.startTime) return 1;
+      return a.title.localeCompare(b.title);
+    });
+}
+
+export function isBirthdayDate({ month, day }) {
+  const monthLengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return (
+    Number.isInteger(month) &&
+    month >= 1 &&
+    month <= 12 &&
+    Number.isInteger(day) &&
+    day >= 1 &&
+    day <= monthLengths[month - 1]
+  );
+}
+
+export function daysUntilBirthday(birthday, todayKey) {
+  if (!isBirthdayDate(birthday) || !isDateKey(todayKey)) return null;
+  const { month, day } = birthday;
+  // A February 29 birthday recurs on the next actual leap day.
+  for (let year = Number(todayKey.slice(0, 4)); year <= 9999; year++) {
+    const date = new Date(year, month - 1, day, 12);
+    const key = formatDateKey(date);
+    if (date.getDate() === day && key >= todayKey)
+      return diffDaysBetweenKeys(todayKey, key);
+  }
+  return null;
+}
+
+export function getChoreStatus(chore, todayKey) {
+  const nextDueDate = chore.lastDoneDate
+    ? addDaysToKey(chore.lastDoneDate, chore.intervalDays)
+    : todayKey;
+  const daysRemaining = diffDaysBetweenKeys(todayKey, nextDueDate);
+  return { nextDueDate, daysRemaining, isDue: daysRemaining <= 0 };
+}
+
+==================== FILE: C:\LifeOS\src\utils\seedData.js ====================
+
+export const DEFAULT_TAGS = [
+  { id: "tag-math", name: "Toán", stat: "INT", color: "#3B82F6" },
+  { id: "tag-physics", name: "Vật Lý", stat: "INT", color: "#06B6D4" },
+  { id: "tag-english", name: "Tiếng Anh", stat: "INT", color: "#6366F1" },
+  { id: "tag-coding", name: "Lập trình", stat: "INT", color: "#10B981" },
+];
+
+export const DEFAULT_HABITS = [
+  {
+    id: "habit-walk",
+    title: "Đạp xe & đi bộ công viên",
+    stat: "STR",
+    difficulty: "medium",
+    isMinimumViable: true,
+    icon: "Bike",
+  },
+  {
+    id: "habit-workout",
+    title: "Tập xà đơn & chống đẩy",
+    stat: "STR",
+    difficulty: "medium",
+    isMinimumViable: false,
+    icon: "Dumbbell",
+  },
+  {
+    id: "habit-deepwork",
+    title: "Học sâu 1 giờ không chạm điện thoại",
+    stat: "DIS",
+    difficulty: "hard",
+    isMinimumViable: false,
+    icon: "Flame",
+  },
+  {
+    id: "habit-reading",
+    title: "Ôn từ vựng / Đọc sách 15 phút",
+    stat: "INT",
+    difficulty: "easy",
+    isMinimumViable: true,
+    icon: "BookOpen",
+  },
+];
+
+export const DEFAULT_REWARDS = [
+  {
+    id: "reward-game",
+    title: "30 phút chơi game",
+    cost: 30,
+    icon: "Gamepad2",
+  },
+  {
+    id: "reward-movie",
+    title: "Xem 1 tập phim",
+    cost: 40,
+    icon: "Film",
+  },
+  {
+    id: "reward-snack",
+    title: "Bữa ăn vặt tự thưởng",
+    cost: 50,
+    icon: "Coffee",
+  },
+];
+
+export const TIMETABLE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+export const SUPPLEMENT_SLOTS = ["noon", "evening"];
+export const BEDTIME_STEPS = {
+  phone: "Cất điện thoại",
+  bag: "Soạn đồ cho ngày mai",
+  alarm: "Đặt báo thức",
+};
+
+const sampleLessons = [
+  [
+    ["Toán", "07:30", "08:15"],
+    ["Ngữ văn", "08:25", "09:10"],
+  ],
+  [
+    ["Tiếng Anh", "07:30", "08:15"],
+    ["Vật lý", "08:25", "09:10"],
+  ],
+  [
+    ["Hóa học", "07:30", "08:15"],
+    ["Toán", "08:25", "09:10"],
+  ],
+  [
+    ["Ngữ văn", "07:30", "08:15"],
+    ["Tin học", "09:20", "10:05"],
+  ],
+  [
+    ["Sinh học", "07:30", "08:15"],
+    ["Tiếng Anh", "08:25", "09:10"],
+  ],
+  [["Thể dục", "08:00", "08:45"]],
+  [],
+];
+
+function createDefaultTimetable() {
+  return Object.fromEntries(
+    TIMETABLE_DAYS.map((day, index) => [
+      day,
+      sampleLessons[index].map(
+        ([subject, startTime, endTime], lessonIndex) => ({
+          id: `sample-${day}-${lessonIndex + 1}`,
+          subject,
+          startTime,
+          endTime,
+          note: "",
+        }),
+      ),
+    ]),
+  );
+}
+
+export function createEmptyDailyLog() {
+  return {
+    focusMinutes: 0,
+    focusByTag: {},
+    focusSessions: [],
+    habitAwards: {},
+    taskAwards: {},
+    completedHabitIds: [],
+    completedTaskIds: [],
+    review: null,
+    checkedInAt: null,
+    sleepMinutes: 0,
+    sleepStartAt: null,
+    sleepEndAt: null,
+    workouts: [],
+    waterCups: 0,
+    waterRewarded: false,
+    supplements: { noon: false, evening: false },
+    bedtimeChecklist: { phone: false, bag: false, alarm: false },
+    reflection: null,
+    xpEarned: 0,
+    coinsEarned: 0,
+  };
+}
+
+export const DEFAULT_THEME = "light";
+
+export function createInitialState(todayKey) {
+  return {
+    version: 1,
+    profile: {
+      name: "Adventurer",
+      totalXp: 0,
+      coins: 0,
+      streakFreezes: 0,
+      currentStreak: 0,
+      longestStreak: 0,
+      lastQualifiedDate: null,
+      lastEvaluatedDate: todayKey,
+      sleepingSince: null,
+    },
+    stats: {
+      INT: 0,
+      STR: 0,
+      DIS: 0,
+    },
+    settings: {
+      theme: DEFAULT_THEME,
+      resetHour: 4,
+      soundEnabled: true,
+      notificationsEnabled: false,
+      reminderLeadMinutes: 15,
+      minimumViableMode: false,
+      waterGoal: 8,
+      weeklyBudget: 500000,
+      budgetPeriodDays: 7,
+      budgetConfigured: false,
+      lastExportedAt: null,
+      vaultPinHash: null,
+    },
+    tags: DEFAULT_TAGS,
+    habits: DEFAULT_HABITS,
+    tasks: [],
+    rewards: DEFAULT_REWARDS,
+    redemptions: [],
+    countdowns: [],
+    quickNotes: [],
+    schedulePlans: [],
+    deadlines: [],
+    transactions: [],
+    debts: [],
+    savingsGoals: [],
+    recurringChores: [],
+    birthdays: [],
+    vaultNotes: [],
+    examLogs: [],
+    prepLists: [],
+    timetable: createDefaultTimetable(),
+    dailyLogs: {
+      [todayKey]: createEmptyDailyLog(),
+    },
+  };
+}
+
+==================== FILE: C:\LifeOS\src\utils\sound.js ====================
+
+let audioCtx = null;
+
+function getAudioContext() {
+  if (typeof window === "undefined") return null;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return null;
+
+  if (!audioCtx) {
+    audioCtx = new AudioContextClass();
+  }
+  if (audioCtx.state === "suspended") {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+}
+
+function playTone({
+  frequency = 440,
+  endFrequency = null,
+  duration = 0.08,
+  type = "sine",
+  gain = 0.12,
+  delay = 0,
+}) {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const startTime = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(frequency, startTime);
+    if (endFrequency !== null) {
+      osc.frequency.exponentialRampToValueAtTime(
+        Math.max(20, endFrequency),
+        startTime + duration
+      );
+    }
+
+    gainNode.gain.setValueAtTime(0.0001, startTime);
+    gainNode.gain.linearRampToValueAtTime(gain, startTime + 0.01);
+    gainNode.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+    osc.connect(gainNode);
+    gainNode.connect(ctx.destination);
+
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.02);
+  } catch {
+    // Ignore audio errors on restricted devices
+  }
+}
+
+export function playTick(enabled = true) {
+  if (!enabled) return;
+  playTone({
+    frequency: 720,
+    endFrequency: 480,
+    duration: 0.045,
+    type: "triangle",
+    gain: 0.08,
+  });
+}
+
+export function playSuccess(enabled = true) {
+  if (!enabled) return;
+  playTone({ frequency: 523.25, duration: 0.09, type: "sine", gain: 0.11, delay: 0 });
+  playTone({
+    frequency: 659.25,
+    duration: 0.14,
+    type: "sine",
+    gain: 0.12,
+    delay: 0.07,
+  });
+}
+
+export function playTimerDone(enabled = true) {
+  if (!enabled) return;
+  playTone({ frequency: 587.33, duration: 0.12, type: "triangle", gain: 0.14, delay: 0 });
+  playTone({
+    frequency: 783.99,
+    duration: 0.12,
+    type: "triangle",
+    gain: 0.14,
+    delay: 0.12,
+  });
+  playTone({
+    frequency: 1046.5,
+    duration: 0.28,
+    type: "triangle",
+    gain: 0.16,
+    delay: 0.24,
+  });
+}
+
+export function playPurchase(enabled = true) {
+  if (!enabled) return;
+  playTone({ frequency: 880, duration: 0.07, type: "sine", gain: 0.1, delay: 0 });
+  playTone({
+    frequency: 1174.66,
+    duration: 0.16,
+    type: "sine",
+    gain: 0.12,
+    delay: 0.06,
+  });
+}
+
+==================== FILE: C:\LifeOS\src\utils\weeklySummary.js ====================
+
+import {
+  formatDateKey,
+  getLastNDaysKeys,
+  getLogicalDateKey,
+} from "./dateUtils.js";
+
+export function computeWeeklySummary(state, todayKey, now = new Date()) {
+  const days = new Set(getLastNDaysKeys(7, todayKey));
+  const anchorDate = now instanceof Date ? now : new Date(now);
+  const resetHour = state?.settings?.resetHour ?? 4;
+  const calendarTodayKey =
+    !Number.isNaN(anchorDate.getTime()) &&
+    getLogicalDateKey(anchorDate, resetHour) === todayKey
+      ? formatDateKey(anchorDate)
+      : todayKey;
+  const calendarDays = new Set(getLastNDaysKeys(7, calendarTodayKey));
+  const tagMinutes = new Map();
+  const tagNames = new Map(
+    (state.tags ?? []).map(({ id, name }) => [id, name]),
+  );
+  let focusMinutes = 0;
+  let sleepMinutes = 0;
+  let sleepDays = 0;
+  let workoutCount = 0;
+  let checkInDays = 0;
+  let energySum = 0;
+  let energyCount = 0;
+  const highlights = [];
+
+  for (const day of days) {
+    const log = state.dailyLogs[day];
+    if (!log) continue;
+    focusMinutes += log.focusMinutes ?? 0;
+    for (const [id, minutes] of Object.entries(log.focusByTag ?? {}))
+      tagMinutes.set(id, (tagMinutes.get(id) ?? 0) + minutes);
+    for (const { tagId, tagName } of log.focusSessions ?? []) {
+      if (tagName && !tagNames.has(tagId)) tagNames.set(tagId, tagName);
+    }
+    if (log.sleepMinutes > 0 || log.sleepEndAt) {
+      sleepMinutes += log.sleepMinutes ?? 0;
+      sleepDays++;
+    }
+    workoutCount += log.workouts?.length ?? 0;
+    if (log.checkedInAt) checkInDays++;
+    if (log.reflection) {
+      if (Number.isFinite(log.reflection.energy)) {
+        energySum += log.reflection.energy;
+        energyCount++;
+      }
+      if (log.reflection.highlight?.trim()) {
+        highlights.push({
+          dateKey: day,
+          energy: log.reflection.energy,
+          text: log.reflection.highlight.trim(),
+        });
+      }
+    }
+  }
+  highlights.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+  let topFocusTag = null;
+  let topMinutes = 0;
+  for (const [id, minutes] of tagMinutes) {
+    if (minutes > topMinutes) {
+      topFocusTag = tagNames.get(id) ?? id;
+      topMinutes = minutes;
+    }
+  }
+  let weeklyExpense = 0;
+  let weeklyIncome = 0;
+  for (const entry of state.transactions ?? []) {
+    if (!calendarDays.has(entry.dateKey)) continue;
+    if (entry.type === "expense") weeklyExpense += entry.amount;
+    if (entry.type === "income") weeklyIncome += entry.amount;
+  }
+  const completedDeadlines = (state.deadlines ?? []).filter(
+    (entry) =>
+      entry.completed &&
+      entry.completedAt &&
+      calendarDays.has(formatDateKey(new Date(entry.completedAt))),
+  ).length;
+  const budget = state.settings?.weeklyBudget ?? 500000;
+  const budgetPeriodDays = state.settings?.budgetPeriodDays ?? 7;
+  return {
+    focusMinutes,
+    topFocusTag,
+    avgSleepMinutes: sleepDays ? Math.round(sleepMinutes / sleepDays) : 0,
+    workoutCount,
+    weeklyExpense,
+    weeklyIncome,
+    weeklyBudget: Math.round((budget / budgetPeriodDays) * 7),
+    completedDeadlines,
+    checkInDays,
+    avgEnergy: energyCount
+      ? Math.round((energySum / energyCount) * 10) / 10
+      : 0,
+    highlights,
+  };
+}
+
+==================== FILE: C:\LifeOS\src\utils\workoutStats.js ====================
+
+import { getLastNDaysKeys } from "./dateUtils.js";
+
+export function normalizeWorkoutKey(name, unit) {
+  return `${String(name || "").trim().toLowerCase()}::${String(unit || "").trim().toLowerCase()}`;
+}
+
+export function getWorkoutRecords(dailyLogs = {}) {
+  const records = new Map();
+  const sortedDays = Object.keys(dailyLogs).sort();
+
+  for (const dateKey of sortedDays) {
+    const workouts = dailyLogs[dateKey]?.workouts || [];
+    for (const item of workouts) {
+      const key = normalizeWorkoutKey(item.name, item.unit);
+      if (!key || key === "::") continue;
+      const prev = records.get(key);
+      if (!prev || item.value > prev.maxValue) {
+        records.set(key, {
+          key,
+          name: item.name,
+          unit: item.unit,
+          maxValue: item.value,
+          dateKey,
+          count: (prev?.count || 0) + 1,
+        });
+      } else {
+        prev.count += 1;
+      }
+    }
+  }
+
+  return [...records.values()].sort((a, b) =>
+    b.dateKey.localeCompare(a.dateKey) || b.maxValue - a.maxValue,
+  );
+}
+
+export function getWorkoutHeatmap(dailyLogs = {}, todayKey, weeks = 12) {
+  const safeWeeks = Math.max(1, Number(weeks) || 12);
+  const totalDays = safeWeeks * 7;
+  const keys = getLastNDaysKeys(totalDays, todayKey);
+  const days = keys.map((dateKey) => ({
+    dateKey,
+    count: dailyLogs[dateKey]?.workouts?.length ?? 0,
+  }));
+  const columns = [];
+  for (let i = 0; i < days.length; i += 7) {
+    columns.push(days.slice(i, i + 7));
+  }
+  const activeDays = days.filter((d) => d.count > 0).length;
+  const totalWorkouts = days.reduce((sum, d) => sum + d.count, 0);
+  return { days, columns, activeDays, totalWorkouts };
+}
+
+==================== FILE: C:\LifeOS\src\App.jsx ====================
+
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { StorageErrorContext } from "./components/storageErrorContext.js";
+import BottomNav from "./components/BottomNav.jsx";
+import FocusDynamicIsland from "./components/FocusDynamicIsland.jsx";
+import GlobalSearchModal from "./components/GlobalSearchModal.jsx";
+import HomeTab from "./components/HomeTab.jsx";
+import NotificationModal from "./components/NotificationModal.jsx";
+import ScheduleTab from "./components/ScheduleTab.jsx";
+import SettingsModal from "./components/SettingsModal.jsx";
+import ToastNotification from "./components/ToastNotification.jsx";
+import TrainTab from "./components/TrainTab.jsx";
+import VaultTab from "./components/VaultTab.jsx";
+import { useLifeOSStore } from "./hooks/useLifeOSStore.js";
+import {
+  collectDueReminders,
+  getNotificationPermission,
+  readDeliveredReminderKeys,
+  sendDeviceNotification,
+  writeDeliveredReminderKeys,
+} from "./utils/notifications.js";
+import { DEFAULT_THEME } from "./utils/seedData.js";
+
+function subscribeSystemDark(callback) {
+  const query = window.matchMedia?.("(prefers-color-scheme: dark)");
+  if (!query) return () => {};
+  query.addEventListener?.("change", callback);
+  return () => query.removeEventListener?.("change", callback);
+}
+
+function getSystemDark() {
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ?? true;
+}
+
+export default function App() {
+  const store = useLifeOSStore();
+  const [{ tab: activeTab, subTabTarget }, setNavigation] = useState({
+    tab: "home",
+    subTabTarget: null,
+  });
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isNotificationOpen, setIsNotificationOpen] = useState(false);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [swUpdate, setSwUpdate] = useState(null);
+  const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark);
+
+  const themeSetting = store.state.settings.theme || DEFAULT_THEME;
+  const resolvedTheme =
+    themeSetting === "system" ? (systemDark ? "dark" : "light") : themeSetting;
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("dark", resolvedTheme === "dark");
+    root.setAttribute("data-theme", resolvedTheme);
+    root.style.colorScheme = resolvedTheme;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute(
+        "content",
+        resolvedTheme === "dark" ? "#09090B" : "#F4F4F5",
+      );
+    }
+  }, [resolvedTheme]);
+
+  useEffect(() => {
+    let mounted = true;
+    const onSwUpdate = (event) => {
+      if (event.detail?.worker) setSwUpdate(event.detail);
+    };
+    window.addEventListener("lifeos:sw-update", onSwUpdate);
+    // The registration may already have announced an update before React mounted.
+    navigator.serviceWorker
+      ?.getRegistration?.()
+      .then((registration) => {
+        if (mounted && registration?.active && registration.waiting) {
+          setSwUpdate({ registration, worker: registration.waiting });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      window.removeEventListener("lifeos:sw-update", onSwUpdate);
+    };
+  }, []);
+
+  const applySwUpdate = () => {
+    const worker = swUpdate.registration?.waiting ?? swUpdate.worker;
+    const serviceWorker = navigator.serviceWorker;
+    setSwUpdate(null);
+    if (serviceWorker.controller === worker) {
+      window.location.reload();
+    } else if (worker.state !== "redundant") {
+      serviceWorker.addEventListener(
+        "controllerchange",
+        () => window.location.reload(),
+        { once: true },
+      );
+      worker.postMessage({ type: "SKIP_WAITING" });
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setIsSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!store.state.settings.notificationsEnabled) return;
+    const flush = () => {
+      if (getNotificationPermission() !== "granted") return;
+      const delivered = readDeliveredReminderKeys();
+      const due = collectDueReminders(store.state, Date.now(), delivered);
+      if (!due.length) return;
+      for (const item of due) {
+        delivered.add(item.key);
+        void sendDeviceNotification(item);
+      }
+      writeDeliveredReminderKeys(delivered);
+    };
+    const onShow = () => {
+      if (!document.hidden) flush();
+    };
+    flush();
+    const interval = setInterval(flush, 60000);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [store.state]);
+
+  const showDynamicIsland =
+    activeTab !== "train" &&
+    (store.timer.status !== "idle" ||
+      Boolean(store.state.profile.sleepingSince));
+
+  function navigate(tab, subTab) {
+    setNavigation((current) => {
+      if (subTab) {
+        return {
+          tab,
+          subTabTarget: {
+            key: subTab,
+            request: (current.subTabTarget?.request ?? 0) + 1,
+          },
+        };
+      }
+      return current.tab === tab ? current : { tab, subTabTarget: null };
+    });
+  }
+
+  return (
+    <StorageErrorContext.Provider value={store.storageError}>
+      <div className="min-h-[100dvh] w-full overflow-x-clip bg-zinc-100 text-zinc-900 dark:bg-[#09090B] dark:text-[#FAFAFA]">
+        <ToastNotification
+          toast={store.toast}
+          onDismiss={store.dismissToast}
+          onUndo={(undo) => {
+            store.dismissToast();
+            void store.restoreDeletedItem(undo);
+          }}
+        />
+
+        {showDynamicIsland && (
+          <FocusDynamicIsland
+            timer={store.timer}
+            tags={store.state.tags}
+            todayFocusMinutes={store.todayLog.focusMinutes || 0}
+            todaySessionsCount={store.todayLog.focusSessions?.length || 0}
+            sleepingSince={store.state.profile.sleepingSince}
+            todaySleepMinutes={store.todayLog.sleepMinutes || 0}
+            onStartTimer={store.startTimer}
+            onPauseTimer={store.pauseTimer}
+            onCancelTimer={store.cancelTimer}
+            onCompleteTimerEarly={store.completeTimerEarly}
+            onSelectTag={store.setTimerTag}
+            onStartSleep={store.startSleep}
+            onEndSleep={store.endSleep}
+          />
+        )}
+
+        <div
+          className={
+            showDynamicIsland
+              ? "pt-[calc(3.25rem+env(safe-area-inset-top,0px))]"
+              : "pt-safe"
+          }
+        >
+          {swUpdate && (
+            <div
+              role="region"
+              aria-label="Cập nhật ứng dụng"
+              className="mx-auto flex max-w-md items-center justify-between gap-3 border-b border-blue-500/30 bg-blue-500/15 px-4 py-2.5 text-sm text-blue-950 dark:text-blue-100"
+            >
+              <span className="font-medium">Đã có bản cập nhật mới</span>
+              <button
+                type="button"
+                onClick={applySwUpdate}
+                className="shrink-0 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 dark:bg-blue-400 dark:text-zinc-950 dark:hover:bg-blue-300"
+              >
+                Tải lại
+              </button>
+            </div>
+          )}
+
+          {store.storageError && (
+            <p
+              role="alert"
+              className="mx-auto max-w-md bg-amber-950 px-4 py-3 text-sm text-amber-100"
+            >
+              {store.storageError}
+            </p>
+          )}
+          <main
+            id={activeTab}
+            tabIndex={-1}
+            className="mx-auto min-h-[100dvh] max-w-md pb-[calc(7rem+env(safe-area-inset-bottom,0px))]"
+          >
+          {activeTab === "home" && (
+            <HomeTab
+              profile={store.state.profile}
+              todayKey={store.todayKey}
+              todayLog={store.todayLog}
+              dailyLogs={store.state.dailyLogs}
+              isDark={resolvedTheme === "dark"}
+              onToggleTheme={(nextDark) =>
+                store.updateSettings({ theme: nextDark ? "dark" : "light" })
+              }
+              notificationsActive={
+                Boolean(store.state.settings.notificationsEnabled) &&
+                getNotificationPermission() === "granted"
+              }
+              onOpenNotifications={() => setIsNotificationOpen(true)}
+              lastExportedAt={store.state.settings.lastExportedAt}
+              hasPersonalData={
+                (store.state.schedulePlans?.length || 0) +
+                  (store.state.deadlines?.length || 0) +
+                  (store.state.transactions?.length || 0) +
+                  (store.state.vaultNotes?.length || 0) >
+                0
+              }
+              onOpenSearch={() => setIsSearchOpen(true)}
+              onSaveReflection={store.saveDailyReflection}
+              dailyTools={{
+                countdown: {
+                  items: store.state.countdowns,
+                  onSave: store.saveCountdown,
+                  onPin: store.setCountdownPinned,
+                  onDelete: store.deleteCountdown,
+                },
+                wellness: {
+                  onSetSupplement: store.setSupplement,
+                },
+                notes: {
+                  notes: store.state.quickNotes,
+                  onAdd: store.addQuickNote,
+                  onDelete: store.deleteQuickNote,
+                  onConvertToPlan: store.convertQuickNoteToPlan,
+                },
+                onSetBedtimeStep: store.setBedtimeStep,
+              }}
+              schedulePlans={store.state.schedulePlans}
+              deadlines={store.state.deadlines}
+              recurringChores={store.state.recurringChores}
+              birthdays={store.state.birthdays}
+              onMarkChoreDone={store.markChoreDone}
+              onTogglePlan={store.toggleSchedulePlan}
+              onOpenSchedule={() => navigate("schedule")}
+              onOpenTrain={() => navigate("train")}
+              onStartSleep={store.startSleep}
+              onEndSleep={store.endSleep}
+              onAddTransaction={store.addTransaction}
+              timetable={store.state.timetable}
+              onCheckIn={store.checkInToday}
+              onSaveLesson={store.saveTimetableLesson}
+              onDeleteLesson={store.deleteTimetableLesson}
+              onOpenSettings={() => setIsSettingsOpen(true)}
+            />
+          )}
+          {activeTab === "schedule" && (
+            <ScheduleTab
+              subTabTarget={subTabTarget}
+              todayKey={store.todayKey}
+              plans={store.state.schedulePlans}
+              deadlines={store.state.deadlines}
+              timetable={store.state.timetable}
+              dailyLogs={store.state.dailyLogs}
+              onSavePlan={store.saveSchedulePlan}
+              onTogglePlan={store.toggleSchedulePlan}
+              onDeletePlan={store.deleteSchedulePlan}
+              onSaveDeadline={store.saveDeadline}
+              onToggleDeadline={store.toggleDeadline}
+              onDeleteDeadline={store.deleteDeadline}
+              onCreateSpacedReview={store.createSpacedReviewPlans}
+            />
+          )}
+          {activeTab === "train" && (
+            <TrainTab
+              state={store.state}
+              timer={store.timer}
+              todayKey={store.todayKey}
+              todayLog={store.todayLog}
+              onStartTimer={store.startTimer}
+              onPauseTimer={store.pauseTimer}
+              onCancelTimer={store.cancelTimer}
+              onCompleteTimerEarly={store.completeTimerEarly}
+              onSetTimerConfig={store.setTimerConfig}
+              onExtendTimer={store.extendTimer}
+              onSetTimerTag={store.setTimerTag}
+              onSetTimerMode={store.setTimerMode}
+              onSetTimerDeadline={store.setTimerDeadline}
+              onAddTag={store.addTag}
+              onDeleteTag={store.deleteTag}
+              onStartSleep={store.startSleep}
+              onEndSleep={store.endSleep}
+              onAddWorkout={store.addWorkout}
+              onDeleteWorkout={store.deleteWorkout}
+              onSaveExamLog={store.saveExamLog}
+              onDeleteExamLog={store.deleteExamLog}
+            />
+          )}
+          {activeTab === "vault" && (
+            <VaultTab
+              subTabTarget={subTabTarget}
+              state={store.state}
+              vaultPinHash={store.state.settings.vaultPinHash}
+              vaultUnlocked={!store.state.settings.vaultPinHash || vaultUnlocked}
+              onUnlockVault={() => setVaultUnlocked(true)}
+              onLockVault={() => setVaultUnlocked(false)}
+              onAddTransaction={store.addTransaction}
+              onDeleteTransaction={store.deleteTransaction}
+              onSaveDebt={store.saveDebt}
+              onToggleDebtSettled={store.toggleDebtSettled}
+              onDeleteDebt={store.deleteDebt}
+              onSaveSavingsGoal={store.saveSavingsGoal}
+              onAdjustSavingsGoal={store.adjustSavingsGoal}
+              onDeleteSavingsGoal={store.deleteSavingsGoal}
+              onSaveChore={store.saveChore}
+              onMarkChoreDone={store.markChoreDone}
+              onDeleteChore={store.deleteChore}
+              onSaveBirthday={store.saveBirthday}
+              onDeleteBirthday={store.deleteBirthday}
+              onSaveVaultNote={store.saveVaultNote}
+              onDeleteVaultNote={store.deleteVaultNote}
+              onCreateSpacedReview={store.createSpacedReviewPlans}
+              onSavePrepList={store.savePrepList}
+              onTogglePrepListItem={store.togglePrepListItem}
+              onResetPrepList={store.resetPrepList}
+              onDeletePrepList={store.deletePrepList}
+              onUpdateSettings={store.updateSettings}
+            />
+          )}
+          </main>
+        </div>
+        <BottomNav
+          activeTab={activeTab}
+          onSelectTab={navigate}
+          isTimerRunning={store.timer.status !== "idle"}
+        />
+
+        <GlobalSearchModal
+          isOpen={isSearchOpen}
+          state={store.state}
+          onNavigate={navigate}
+          onClose={() => setIsSearchOpen(false)}
+        />
+
+        <NotificationModal
+          isOpen={isNotificationOpen}
+          state={store.state}
+          onClose={() => setIsNotificationOpen(false)}
+          onUpdateSettings={store.updateSettings}
+        />
+
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          profile={store.state.profile}
+          settings={store.state.settings}
+          onClose={() => setIsSettingsOpen(false)}
+          onUpdateName={store.updateProfileName}
+          onUpdateSettings={store.updateSettings}
+          onExportData={store.exportData}
+          onMarkBackupExported={store.markBackupExported}
+          onImportData={store.importData}
+          onResetAllData={store.resetAllData}
+        />
+      </div>
+    </StorageErrorContext.Provider>
+  );
+}
+
+==================== FILE: C:\LifeOS\src\hooks\useLifeOSStore.js ====================
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { actionNames, transition } from "../store/actions.js";
+import {
+  exclusive,
+  fresh,
+  readSnapshot,
+  STORAGE_KEY,
+  transact,
+} from "../store/storage.js";
+import { elapsedAt, remainingAt } from "../store/focus.js";
+import { getLogicalDateKey } from "../utils/dateUtils.js";
+import { createEmptyDailyLog } from "../utils/seedData.js";
+import {
+  playPurchase,
+  playSuccess,
+  playTick,
+  playTimerDone,
+} from "../utils/sound.js";
+import { sendDeviceNotification } from "../utils/notifications.js";
+
+const sounds = {
+  tick: playTick,
+  success: playSuccess,
+  purchase: playPurchase,
+  timer: playTimerDone,
+};
+const storageWarning =
+  "Không lưu được tiến độ. Hãy xuất bản sao lưu trong Cài đặt và kiểm tra dung lượng hoặc quyền lưu trữ.";
+function load() {
+  try {
+    return readSnapshot(window.localStorage, Date.now());
+  } catch {
+    return fresh(Date.now());
+  }
+}
+export function useLifeOSStore() {
+  const [snapshot, setSnapshot] = useState(load);
+  const [queue, setQueue] = useState([]);
+  const [storageError, setStorageError] = useState("");
+  const { state, timer } = snapshot;
+  const todayKey = getLogicalDateKey(new Date(), state.settings.resetHour);
+  const toast = queue[0];
+  const dismissToast = useCallback(
+    () => setQueue((items) => items.slice(1)),
+    [],
+  );
+  const run = useCallback(async (type, ...args) => {
+    let result;
+    try {
+      const id =
+        globalThis.crypto?.randomUUID?.() ||
+        Date.now().toString(36) + Math.random().toString(36).slice(2);
+      result = await transact({
+        lock: exclusive,
+        clock: Date.now,
+        reduce: transition,
+        command: { type, args, id },
+      });
+    } catch (error) {
+      setStorageError(storageWarning + " " + error.message);
+      return false;
+    }
+    setStorageError("");
+    setSnapshot({ state: result.state, timer: result.timer });
+    if (result.notices.length) {
+      setQueue((items) =>
+        result.notices.some((n) => n.undo)
+          ? [...result.notices, ...items]
+          : [...items, ...result.notices],
+      );
+    }
+    const enabled = result.state.settings.soundEnabled;
+    sounds[result.sound]?.(enabled);
+    if (result.vibrate) navigator.vibrate?.(50);
+    if (result.sound === "timer" && result.state.settings.notificationsEnabled) {
+      void sendDeviceNotification({
+        title: "Hoàn thành phiên tập trung!",
+        body:
+          result.notices?.[0]?.message ||
+          "Đã hoàn thành phiên tập trung trên LifeOS.",
+        tag: "lifeos-focus-done",
+      });
+    }
+    return result.ok;
+  }, []);
+  const actions = useMemo(
+    () =>
+      Object.fromEntries(
+        actionNames.map((type) => [type, (...args) => run(type, ...args)]),
+      ),
+    [run],
+  );
+  useEffect(() => {
+    const sync = () => {
+      void run("sync");
+    };
+    const onShow = () => {
+      if (!document.hidden) sync();
+    };
+    const onStorage = (event) => {
+      if (event.key === STORAGE_KEY || event.key === null) sync();
+    };
+    sync();
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [run]);
+  useEffect(() => {
+    const now = new Date();
+    const reset = new Date(now);
+    reset.setHours(state.settings.resetHour, 0, 0, 0);
+    if (reset <= now) reset.setDate(reset.getDate() + 1);
+    const target =
+      timer.status === "running" &&
+      timer.mode !== "stopwatch" &&
+      timer.targetEndTime
+        ? Math.min(+reset, timer.targetEndTime)
+        : +reset;
+    let handle;
+    function schedule() {
+      handle = setTimeout(() => {
+        if (Date.now() < target) schedule();
+        else void run("sync");
+      }, Math.max(storageError ? 30000 : 10, target - Date.now() + 100));
+    }
+    schedule();
+    return () => clearTimeout(handle);
+  }, [
+    state.profile.lastEvaluatedDate,
+    state.settings.resetHour,
+    timer.status,
+    timer.mode,
+    timer.targetEndTime,
+    run,
+    storageError,
+  ]);
+  const { status, mode, remainingMs, targetEndTime, elapsedMs, startedAt } =
+    timer;
+  useEffect(() => {
+    const update = () => {
+      const snapshotTimer = {
+        status,
+        mode,
+        remainingMs,
+        targetEndTime,
+        elapsedMs,
+        startedAt,
+      };
+      const seconds =
+        mode === "stopwatch"
+          ? Math.floor(elapsedAt(snapshotTimer, Date.now()) / 1000)
+          : Math.ceil(remainingAt(snapshotTimer, Date.now()) / 1000);
+      document.title =
+        status === "idle"
+          ? "LifeOS"
+          : String(Math.floor(seconds / 60)).padStart(2, "0") +
+            ":" +
+            String(seconds % 60).padStart(2, "0") +
+            " • LifeOS";
+    };
+    update();
+    if (status !== "running") return;
+    const handle = setInterval(update, 1000);
+    return () => clearInterval(handle);
+  }, [status, mode, remainingMs, targetEndTime, elapsedMs, startedAt]);
+  useEffect(() => {
+    if (!toast) return;
+    const delay = toast.undo ? 5500 : 4500;
+    const handle = setTimeout(dismissToast, delay);
+    return () => clearTimeout(handle);
+  }, [toast, dismissToast]);
+  const todayLog = state.dailyLogs[todayKey] || createEmptyDailyLog();
+  return {
+    ...actions,
+    state,
+    timer,
+    storageError,
+    todayKey,
+    todayLog,
+    toast,
+    dismissToast,
+    exportData: async () => {
+      try {
+        const saved = await exclusive(
+          (view) => readSnapshot(view, Date.now()).state,
+        );
+        return JSON.stringify(saved, null, 2);
+      } catch {
+        // Preserve unreadable bytes for recovery. Otherwise use the last confirmed view.
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          try {
+            readSnapshot(window.localStorage, Date.now());
+          } catch {
+            if (raw) return raw;
+          }
+        } catch {
+          /* Storage may be unavailable. */
+        }
+        return JSON.stringify(state, null, 2);
+      }
+    },
+  };
+}
+
+==================== FILE: C:\LifeOS\src\hooks\useWeather.js ====================
+
+import { useEffect, useState } from "react";
+
+const HANOI = { latitude: 21.0285, longitude: 105.8542 };
+const CACHE_AGE = 30 * 60 * 1000;
+
+export function isForecast(data) {
+  const hourly = data?.hourly;
+  const current = data?.current;
+  return (
+    Number.isFinite(current?.temperature_2m) &&
+    (current.apparent_temperature == null ||
+      Number.isFinite(current.apparent_temperature)) &&
+    (current.relative_humidity_2m == null ||
+      (Number.isFinite(current.relative_humidity_2m) &&
+        current.relative_humidity_2m >= 0 &&
+        current.relative_humidity_2m <= 100)) &&
+    typeof data.timezone === "string" &&
+    Array.isArray(hourly?.time) &&
+    Array.isArray(hourly.precipitation) &&
+    Array.isArray(hourly.precipitation_probability)
+  );
+}
+
+const rainCodes = new Set([
+  51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99,
+]);
+
+export function getWeatherContext(weatherCode, now = new Date(), timeZone) {
+  if (rainCodes.has(weatherCode)) return "rain";
+  const hour = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).format(now),
+  );
+  if (hour < 6 || hour >= 19) return "night";
+  return hour >= 17 ? "sunset" : "day";
+}
+
+function readCache(key) {
+  try {
+    const entry = JSON.parse(localStorage.getItem(key));
+    return Number.isFinite(entry?.savedAt) && isForecast(entry.data)
+      ? entry
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function dateFormatter(timeZone) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+}
+
+export function rainPeriods(data, now) {
+  const {
+    time,
+    precipitation,
+    precipitation_probability: probabilities,
+  } = data.hourly;
+  const date = dateFormatter(data.timezone);
+  const day = date.format(now);
+  const windows = [];
+  for (const [index, seconds] of time.entries()) {
+    // Open-Meteo timestamps precipitation at the end of the preceding hour.
+    const end = seconds * 1000;
+    const start = end - 3600000;
+    const probability = probabilities[index];
+    if (end <= now || date.format(start) !== day) continue;
+    if (!(precipitation[index] > 0 || probability >= 40)) continue;
+    const previous = windows.at(-1);
+    if (previous?.end === start) {
+      previous.end = end;
+      previous.probability = Math.max(previous.probability, probability ?? 0);
+    } else {
+      windows.push({ start, end, probability: probability ?? 0 });
+    }
+  }
+  return windows;
+}
+
+export function formatRainPeriods(periods, timeZone) {
+  const clock = new Intl.DateTimeFormat("vi-VN", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  return periods.map(({ start, end, probability }) => ({
+    start: clock.format(start),
+    end: clock.format(end),
+    probability,
+  }));
+}
+
+export function rainWindows(data, now) {
+  return formatRainPeriods(rainPeriods(data, now), data.timezone);
+}
+
+export function useWeather(now) {
+  const [location, setLocation] = useState(HANOI);
+  const [gpsStatus, setGpsStatus] = useState("");
+  const [locating, setLocating] = useState(false);
+  const { latitude, longitude } = location;
+  const key = `lifeos_weather_v1:${latitude},${longitude}`;
+  const [result, setResult] = useState(() => ({ key, entry: readCache(key) }));
+  const [revision, setRevision] = useState(0);
+  const entry = result.key === key ? result.entry : null;
+  const data = entry?.data;
+  const timeZone =
+    data?.timezone ?? (location === HANOI ? "Asia/Ho_Chi_Minh" : undefined);
+  const date = dateFormatter(timeZone);
+  const day = date.format(now);
+
+  useEffect(() => {
+    const cached = readCache(key);
+    const now = Date.now();
+    const date = dateFormatter(cached?.data.timezone);
+    const cacheIsFresh =
+      cached &&
+      now - cached.savedAt < CACHE_AGE &&
+      date.format(cached.savedAt) === date.format(now);
+    const controller = new AbortController();
+    let active = true;
+    const load = async () => {
+      const request = { key, revision, day };
+      if (!revision && cacheIsFresh) {
+        setResult({ ...request, entry: cached });
+        return;
+      }
+      const query = new URLSearchParams({
+        latitude,
+        longitude,
+        timezone: "auto",
+        timeformat: "unixtime",
+        current:
+          "temperature_2m,weather_code,apparent_temperature,relative_humidity_2m",
+        hourly: "precipitation_probability,precipitation",
+        forecast_days: 2, // The first timestamp tomorrow closes today's final hour.
+      });
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch(
+          `https://api.open-meteo.com/v1/forecast?${query}`,
+          { signal: controller.signal },
+        );
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!isForecast(data)) throw new Error();
+        if (controller.signal.aborted) return;
+        const entry = { savedAt: Date.now(), data };
+        try {
+          localStorage.setItem(key, JSON.stringify(entry));
+        } catch {
+          // The live forecast is still available when storage is blocked.
+        }
+        setResult({ ...request, entry });
+      } catch {
+        if (active)
+          setResult((previous) => ({
+            ...request,
+            entry: previous.key === key ? (previous.entry ?? cached) : cached,
+            error: true,
+          }));
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [latitude, longitude, key, revision, day]);
+
+  const refresh = () => setRevision((previous) => previous + 1);
+  const useLocation = () => {
+    setGpsStatus("");
+    if (!navigator.geolocation) {
+      setGpsStatus("Trình duyệt không hỗ trợ định vị.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setLocation({
+          latitude: +coords.latitude.toFixed(4),
+          longitude: +coords.longitude.toFixed(4),
+        });
+        refresh();
+        setLocating(false);
+      },
+      () => {
+        setGpsStatus(
+          "Không lấy được vị trí. Bạn có thể kiểm tra quyền định vị.",
+        );
+        setLocating(false);
+      },
+      { timeout: 10000, maximumAge: 300000 },
+    );
+  };
+
+  const loading =
+    result.key !== key || result.revision !== revision || result.day !== day;
+  return {
+    data,
+    timeZone,
+    loading,
+    error: !loading && result.error,
+    gpsStatus,
+    locating,
+    refresh,
+    useLocation,
+    locationName: location === HANOI ? "Hà Nội" : "Vị trí của bạn",
+    stale: entry && now - entry.savedAt >= CACHE_AGE,
+    hasTodayForecast: entry && date.format(entry.savedAt) === day,
+  };
+}

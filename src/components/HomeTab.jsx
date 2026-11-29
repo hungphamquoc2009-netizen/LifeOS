@@ -1,4 +1,4 @@
-import { Search, Settings } from "lucide-react";
+import { Bell, Search, Settings } from "lucide-react";
 import MorningDashboard from "./MorningDashboard.jsx";
 import ThemeSwitch from "./ThemeSwitch.jsx";
 
@@ -6,8 +6,11 @@ export default function HomeTab({
   profile,
   todayKey,
   todayLog,
+  dailyLogs,
   isDark = false,
   onToggleTheme,
+  notificationsActive = false,
+  onOpenNotifications,
   lastExportedAt = null,
   hasPersonalData = false,
   dailyTools,
@@ -17,6 +20,7 @@ export default function HomeTab({
   birthdays,
   onMarkChoreDone,
   onTogglePlan,
+  onSavePlan,
   onOpenSchedule,
   onOpenTrain,
   onStartSleep,
@@ -31,7 +35,7 @@ export default function HomeTab({
   onOpenSearch,
 }) {
   return (
-    <div className="space-y-4 px-4 pb-6 pt-4">
+    <div className="space-y-3 px-4 pb-6 pt-3">
       <header className="flex items-center justify-between gap-3">
         <p className="font-extrabold tracking-tight text-zinc-900 dark:text-zinc-100">
           LifeOS
@@ -45,6 +49,20 @@ export default function HomeTab({
             className="flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition-colors hover:text-zinc-900 active:scale-95 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
           >
             <Search className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            aria-label="Thông báo nhắc nhở"
+            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition-colors hover:text-zinc-900 active:scale-95 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
+          >
+            <Bell className="h-4 w-4" />
+            {notificationsActive && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-emerald-500"
+              />
+            )}
           </button>
           <ThemeSwitch isDark={isDark} onToggle={onToggleTheme} />
           <button
@@ -63,6 +81,7 @@ export default function HomeTab({
         sleepingSince={profile.sleepingSince}
         todayKey={todayKey}
         todayLog={todayLog}
+        dailyLogs={dailyLogs}
         lastExportedAt={lastExportedAt}
         hasPersonalData={hasPersonalData}
         onOpenSettings={onOpenSettings}
@@ -79,6 +98,7 @@ export default function HomeTab({
         birthdays={birthdays}
         onMarkChoreDone={onMarkChoreDone}
         onTogglePlan={onTogglePlan}
+        onSavePlan={onSavePlan}
         onOpenSchedule={onOpenSchedule}
         timetable={timetable}
         onSaveLesson={onSaveLesson}

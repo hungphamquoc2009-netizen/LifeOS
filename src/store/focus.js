@@ -138,6 +138,14 @@ export const focusActions = {
         ctx.timer.deadlineId,
       );
   },
+  extendTimer(ctx) {
+    const timer = ctx.timer;
+    if (timer.mode !== "countdown" || !validMinutes(timer.plannedMinutes + 1))
+      return;
+    timer.plannedMinutes++;
+    timer.remainingMs += 60000;
+    if (timer.status === "running") timer.targetEndTime += 60000;
+  },
   setTimerTag(ctx, id) {
     if (ctx.timer.status === "idle" && ctx.state.tags.some((t) => t.id === id))
       ctx.timer.tagId = id;

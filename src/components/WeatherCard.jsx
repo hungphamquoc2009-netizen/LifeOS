@@ -95,7 +95,8 @@ export default function WeatherCard({ now, weather, periods }) {
 
   return (
     <section
-      className="overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-lg dark:border-[#27272A] dark:bg-[#18181B]"
+      id="weather-card"
+      className="scroll-mt-16 overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-lg dark:border-[#27272A] dark:bg-[#18181B]"
       aria-labelledby="weather-heading"
     >
       <h2 id="weather-heading" className="sr-only">

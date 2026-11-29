@@ -1,11 +1,11 @@
 .u213 {
   --ux-surface: #fff;
   --ux-surface-2: #f5f3ef;
-  --ux-ink: #16151b;
+  --ux-ink: var(--life-ink);
   --ux-muted: #57535f;
   --ux-line: rgb(22 21 27 / 9%);
   --ux-line-2: rgb(22 21 27 / 17%);
-  --ux-accent: #6a57f2;
+  --ux-accent: var(--life-progress-fill);
   --ux-accent-soft: rgb(106 87 242 / 12%);
   --ux-accent-ink: #fff;
   --ux-mint: #08765b;
@@ -34,11 +34,9 @@
 :where(.dark, [data-theme="dark"]) .u213:where(:not([data-theme="light"] *)) {
   --ux-surface: #18181b;
   --ux-surface-2: #27272a;
-  --ux-ink: #fafafa;
   --ux-muted: #a1a1aa;
   --ux-line: rgb(255 255 255 / 8%);
   --ux-line-2: rgb(255 255 255 / 16%);
-  --ux-accent: #b7a4ff;
   --ux-accent-soft: rgb(183 164 255 / 15%);
   --ux-accent-ink: #18181b;
   --ux-mint: #7ee8c0;
@@ -130,6 +128,12 @@
   height: 100%;
   border-radius: inherit;
   background: var(--ux-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.u213[data-auto-advance="false"] .u213-track > span {
+  transform: none;
 }
 
 .u213 .u213-preview {
@@ -358,6 +362,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .u213 .u213-track > span {
+    transform: none !important;
+  }
+
   .u213 .u213-panel,
   .u213 .u213-event,
   .u213 .u213-upcoming .u213-row,

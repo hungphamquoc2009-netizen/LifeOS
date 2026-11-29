@@ -4,7 +4,11 @@ import {
   createEmptyDailyLog,
   TIMETABLE_DAYS,
 } from "../utils/seedData.js";
-import { isBirthdayDate, isDateKey as day } from "../utils/scheduleUtils.js";
+import {
+  isBirthdayDate,
+  isDateKey as day,
+  isRecurringFrequency,
+} from "../utils/scheduleUtils.js";
 
 function requireValue(ok, field) {
   if (!ok) throw new Error(`Dữ liệu không hợp lệ ở mục ${field}.`);
@@ -15,6 +19,7 @@ const string = (v) => typeof v === "string";
 export const nonBlankText = (v) => string(v) && Boolean(v.trim());
 export const isPositiveInteger = (v) => number(v) && v > 0;
 export const isBudgetPeriodDays = (v) => isPositiveInteger(v) && v <= 3650;
+export const isReminderLeadMinutes = (v) => number(v) && v <= 120;
 export const isWaterGoal = isPositiveInteger;
 export const isTheme = (v) => ["dark", "light", "system"].includes(v);
 export const isHexHash = (v) => string(v) && /^[a-f0-9]{16,128}$/i.test(v);
@@ -89,7 +94,7 @@ const schedulePlanFields = {
   location: string,
   note: string,
   completed: bool,
-  repeat: (v) => ["none", "weekly", "monthly"].includes(v),
+  repeat: (repeat) => repeat === "none" || isRecurringFrequency(repeat),
   completedDates: (v) =>
     Array.isArray(v) && v.every(day) && new Set(v).size === v.length,
 };
@@ -149,6 +154,22 @@ const webUrl = (value) =>
   value === "" ||
   (string(value) && /^https?:\/\/[^\s]+$/i.test(value) && URL.canParse(value));
 
+function isSubtaskList(items) {
+  if (!Array.isArray(items)) return false;
+  const seen = new Set();
+  for (const item of items) {
+    if (
+      !record(item) ||
+      !id(item.id) ||
+      seen.has(item.id) ||
+      !nonBlankText(item.text) ||
+      !bool(item.done)
+    ) return false;
+    seen.add(item.id);
+  }
+  return true;
+}
+
 // Actions and backup imports use the same field definitions.
 export const entrySchemas = {
   deadlines: {
@@ -158,6 +179,7 @@ export const entrySchemas = {
       note: "",
       completed: false,
       completedAt: null,
+      subtasks: [],
     },
     fields: {
       title: nonBlankText,
@@ -167,6 +189,7 @@ export const entrySchemas = {
       note: string,
       completed: bool,
       completedAt: nullable(timestamp),
+      subtasks: isSubtaskList,
     },
   },
   workouts: {
@@ -421,6 +444,8 @@ export function normalizeBackup(input, today, calendarDate = today) {
     {
       resetHour: (h) => number(h) && h <= 6,
       soundEnabled: bool,
+      notificationsEnabled: bool,
+      reminderLeadMinutes: isReminderLeadMinutes,
       minimumViableMode: bool,
       waterGoal: isWaterGoal,
       weeklyBudget: isPositiveInteger,

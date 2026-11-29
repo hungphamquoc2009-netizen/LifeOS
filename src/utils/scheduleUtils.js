@@ -16,14 +16,19 @@ export function isDateKey(value) {
 export function occursOnDate(plan, dateKey) {
   if (!isDateKey(dateKey) || !isDateKey(plan.date) || dateKey < plan.date)
     return false;
+  if (plan.repeat === "daily") return true;
   if (plan.repeat === "weekly")
     return parseDateKey(plan.date).getDay() === parseDateKey(dateKey).getDay();
   if (plan.repeat === "monthly") return plan.date.slice(8) === dateKey.slice(8);
   return plan.date === dateKey;
 }
 
+export function isRecurringFrequency(repeat) {
+  return ["daily", "weekly", "monthly"].includes(repeat);
+}
+
 export function isPlanCompletedOn(plan, dateKey) {
-  if (plan.repeat === "weekly" || plan.repeat === "monthly")
+  if (isRecurringFrequency(plan.repeat))
     return Boolean(plan.completedDates?.includes(dateKey));
   return Boolean(plan.completed);
 }

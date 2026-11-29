@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Cake,
   Check,
+  ChevronDown,
   CloudRain,
   Download,
   Flag,
@@ -107,6 +108,12 @@ export default function SmartHints({
     (!Number.isFinite(lastExportMs) || +now - lastExportMs >= BACKUP_REMINDER_MS);
 
   const bedtime = now.getHours() >= 22;
+  const [bedtimeOpen, setBedtimeOpen] = useState(bedtime);
+  const [prevBedtime, setPrevBedtime] = useState(bedtime);
+  if (bedtime !== prevBedtime) {
+    setPrevBedtime(bedtime);
+    setBedtimeOpen(bedtime);
+  }
   const tomorrowDayKey = TIMETABLE_DAYS[now.getDay() % 7];
   const tomorrowLessons = [...(timetable?.[tomorrowDayKey] || [])].sort(
     (a, b) => a.startTime.localeCompare(b.startTime),
@@ -244,10 +251,19 @@ export default function SmartHints({
       )}
 
       {bedtime && (
-        <details className="group">
-          <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-sm font-semibold text-violet-700 dark:text-violet-200">
-            <Moon size={16} className="shrink-0" aria-hidden="true" /> Chuẩn bị
-            đi ngủ
+        <details
+          className="group"
+          open={bedtimeOpen}
+          onToggle={(event) => setBedtimeOpen(event.currentTarget.open)}
+        >
+          <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 text-sm font-semibold text-violet-700 dark:text-violet-200 [&::-webkit-details-marker]:hidden">
+            <Moon size={16} className="shrink-0" aria-hidden="true" />
+            <span>Chuẩn bị đi ngủ</span>
+            <ChevronDown
+              size={15}
+              className="ml-auto shrink-0 transition-transform group-open:rotate-180"
+              aria-hidden="true"
+            />
           </summary>
           <div className="mt-1 space-y-2">
             <p className="text-xs text-zinc-600 dark:text-zinc-400">

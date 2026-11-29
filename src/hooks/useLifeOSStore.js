@@ -16,6 +16,10 @@ import {
   playTick,
   playTimerDone,
 } from "../utils/sound.js";
+import {
+  getFocusCompletionBody,
+  sendDeviceNotification,
+} from "../utils/notifications.js";
 
 const sounds = {
   tick: playTick,
@@ -71,6 +75,13 @@ export function useLifeOSStore() {
     const enabled = result.state.settings.soundEnabled;
     sounds[result.sound]?.(enabled);
     if (result.vibrate) navigator.vibrate?.(50);
+    if (result.sound === "timer" && result.state.settings.notificationsEnabled) {
+      void sendDeviceNotification({
+        title: "Hoàn thành phiên tập trung!",
+        body: getFocusCompletionBody(result.notices),
+        tag: "lifeos-focus-done",
+      });
+    }
     return result.ok;
   }, []);
   const actions = useMemo(

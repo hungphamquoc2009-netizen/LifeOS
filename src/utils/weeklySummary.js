@@ -3,17 +3,9 @@ import {
   getLastNDaysKeys,
   getLogicalDateKey,
 } from "./dateUtils.js";
+import { computeMonthlyFinanceSummary } from "./financeStats.js";
 
-export function computeWeeklySummary(state, todayKey, now = new Date()) {
-  const days = new Set(getLastNDaysKeys(7, todayKey));
-  const anchorDate = now instanceof Date ? now : new Date(now);
-  const resetHour = state?.settings?.resetHour ?? 4;
-  const calendarTodayKey =
-    !Number.isNaN(anchorDate.getTime()) &&
-    getLogicalDateKey(anchorDate, resetHour) === todayKey
-      ? formatDateKey(anchorDate)
-      : todayKey;
-  const calendarDays = new Set(getLastNDaysKeys(7, calendarTodayKey));
+function summarizeLogs(state, days, highlights) {
   const tagMinutes = new Map();
   const tagNames = new Map(
     (state.tags ?? []).map(({ id, name }) => [id, name]),
@@ -25,7 +17,6 @@ export function computeWeeklySummary(state, todayKey, now = new Date()) {
   let checkInDays = 0;
   let energySum = 0;
   let energyCount = 0;
-  const highlights = [];
 
   for (const day of days) {
     const log = state.dailyLogs[day];
@@ -47,7 +38,7 @@ export function computeWeeklySummary(state, todayKey, now = new Date()) {
         energySum += log.reflection.energy;
         energyCount++;
       }
-      if (log.reflection.highlight?.trim()) {
+      if (highlights && log.reflection.highlight?.trim()) {
         highlights.push({
           dateKey: day,
           energy: log.reflection.energy,
@@ -56,7 +47,6 @@ export function computeWeeklySummary(state, todayKey, now = new Date()) {
       }
     }
   }
-  highlights.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
   let topFocusTag = null;
   let topMinutes = 0;
@@ -66,6 +56,37 @@ export function computeWeeklySummary(state, todayKey, now = new Date()) {
       topMinutes = minutes;
     }
   }
+  return {
+    focusMinutes,
+    topFocusTag,
+    avgSleepMinutes: sleepDays ? Math.round(sleepMinutes / sleepDays) : 0,
+    workoutCount,
+    checkInDays,
+    avgEnergy: energyCount
+      ? Math.round((energySum / energyCount) * 10) / 10
+      : 0,
+  };
+}
+
+function countCompletedDeadlines(deadlines = [], includesDate) {
+  return deadlines.filter(
+    (entry) => entry.completed && entry.completedAt &&
+      includesDate(formatDateKey(new Date(entry.completedAt))),
+  ).length;
+}
+
+export function computeWeeklySummary(state, todayKey, now = new Date()) {
+  const highlights = [];
+  const activity = summarizeLogs(state, getLastNDaysKeys(7, todayKey), highlights);
+  highlights.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  const anchorDate = now instanceof Date ? now : new Date(now);
+  const resetHour = state?.settings?.resetHour ?? 4;
+  const calendarTodayKey =
+    !Number.isNaN(anchorDate.getTime()) &&
+    getLogicalDateKey(anchorDate, resetHour) === todayKey
+      ? formatDateKey(anchorDate)
+      : todayKey;
+  const calendarDays = new Set(getLastNDaysKeys(7, calendarTodayKey));
   let weeklyExpense = 0;
   let weeklyIncome = 0;
   for (const entry of state.transactions ?? []) {
@@ -73,25 +94,30 @@ export function computeWeeklySummary(state, todayKey, now = new Date()) {
     if (entry.type === "expense") weeklyExpense += entry.amount;
     if (entry.type === "income") weeklyIncome += entry.amount;
   }
-  const completedDeadlines = (state.deadlines ?? []).filter(
-    (entry) =>
-      entry.completed &&
-      entry.completedAt &&
-      calendarDays.has(formatDateKey(new Date(entry.completedAt))),
-  ).length;
+  const budget = state.settings?.weeklyBudget ?? 500000;
+  const budgetPeriodDays = state.settings?.budgetPeriodDays ?? 7;
   return {
-    focusMinutes,
-    topFocusTag,
-    avgSleepMinutes: sleepDays ? Math.round(sleepMinutes / sleepDays) : 0,
-    workoutCount,
+    ...activity,
     weeklyExpense,
     weeklyIncome,
-    weeklyBudget: state.settings?.weeklyBudget ?? 500000,
-    completedDeadlines,
-    checkInDays,
-    avgEnergy: energyCount
-      ? Math.round((energySum / energyCount) * 10) / 10
-      : 0,
+    weeklyBudget: Math.round((budget / budgetPeriodDays) * 7),
+    completedDeadlines: countCompletedDeadlines(state.deadlines, (day) => calendarDays.has(day)),
     highlights,
+  };
+}
+
+export function computeMonthlySummary(state, monthKey) {
+  const finance = computeMonthlyFinanceSummary(state.transactions, monthKey);
+  const inMonth = (day) => day.startsWith(finance.monthKey);
+  const days = Object.keys(state.dailyLogs ?? {}).filter(inMonth).sort();
+  return {
+    monthKey: finance.monthKey,
+    prevMonthKey: finance.prevMonthKey,
+    ...summarizeLogs(state, days),
+    completedDeadlines: countCompletedDeadlines(state.deadlines, inMonth),
+    monthlyExpense: finance.expense,
+    monthlyIncome: finance.income,
+    prevMonthlyExpense: finance.prevExpense,
+    expenseDeltaPercent: finance.expenseDeltaPercent,
   };
 }

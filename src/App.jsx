@@ -4,13 +4,22 @@ import BottomNav from "./components/BottomNav.jsx";
 import FocusDynamicIsland from "./components/FocusDynamicIsland.jsx";
 import GlobalSearchModal from "./components/GlobalSearchModal.jsx";
 import HomeTab from "./components/HomeTab.jsx";
+import NotificationModal from "./components/NotificationModal.jsx";
 import ScheduleTab from "./components/ScheduleTab.jsx";
 import SettingsModal from "./components/SettingsModal.jsx";
 import ToastNotification from "./components/ToastNotification.jsx";
 import TrainTab from "./components/TrainTab.jsx";
 import VaultTab from "./components/VaultTab.jsx";
 import { useLifeOSStore } from "./hooks/useLifeOSStore.js";
+import {
+  collectDueReminders,
+  getNotificationPermission,
+  readDeliveredReminderKeys,
+  sendDeviceNotification,
+  writeDeliveredReminderKeys,
+} from "./utils/notifications.js";
 import { DEFAULT_THEME } from "./utils/seedData.js";
+import { isVaultUnlocked } from "./utils/pinHash.js";
 
 function subscribeSystemDark(callback) {
   const query = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -25,12 +34,23 @@ function getSystemDark() {
 
 export default function App() {
   const store = useLifeOSStore();
-  const [activeTab, setActiveTab] = useState("home");
+  const [{ tab: activeTab, subTabTarget }, setNavigation] = useState({
+    tab: "home",
+    subTabTarget: null,
+  });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [isNotificationOpen, setIsNotificationOpen] = useState(false);
+  const [unlockedPinHash, setUnlockedPinHash] = useState(null);
   const [swUpdate, setSwUpdate] = useState(null);
   const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark);
+  const { vaultPinHash } = store.state.settings;
+
+  useEffect(() => {
+    if (unlockedPinHash !== null && unlockedPinHash !== vaultPinHash) {
+      setUnlockedPinHash(null);
+    }
+  }, [unlockedPinHash, vaultPinHash]);
 
   const themeSetting = store.state.settings.theme || DEFAULT_THEME;
   const resolvedTheme =
@@ -98,10 +118,50 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  useEffect(() => {
+    if (!store.state.settings.notificationsEnabled) return;
+    const flush = () => {
+      if (getNotificationPermission() !== "granted") return;
+      const delivered = readDeliveredReminderKeys();
+      const due = collectDueReminders(store.state, Date.now(), delivered);
+      if (!due.length) return;
+      for (const item of due) {
+        delivered.add(item.key);
+        void sendDeviceNotification(item);
+      }
+      writeDeliveredReminderKeys(delivered);
+    };
+    const onShow = () => {
+      if (!document.hidden) flush();
+    };
+    flush();
+    const interval = setInterval(flush, 60000);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [store.state]);
+
   const showDynamicIsland =
     activeTab !== "train" &&
     (store.timer.status !== "idle" ||
       Boolean(store.state.profile.sleepingSince));
+
+  function navigate(tab, subTab) {
+    setNavigation((current) => {
+      if (subTab) {
+        return {
+          tab,
+          subTabTarget: {
+            key: subTab,
+            request: (current.subTabTarget?.request ?? 0) + 1,
+          },
+        };
+      }
+      return current.tab === tab ? current : { tab, subTabTarget: null };
+    });
+  }
 
   return (
     <StorageErrorContext.Provider value={store.storageError}>
@@ -175,10 +235,16 @@ export default function App() {
               profile={store.state.profile}
               todayKey={store.todayKey}
               todayLog={store.todayLog}
+              dailyLogs={store.state.dailyLogs}
               isDark={resolvedTheme === "dark"}
               onToggleTheme={(nextDark) =>
                 store.updateSettings({ theme: nextDark ? "dark" : "light" })
               }
+              notificationsActive={
+                Boolean(store.state.settings.notificationsEnabled) &&
+                getNotificationPermission() === "granted"
+              }
+              onOpenNotifications={() => setIsNotificationOpen(true)}
               lastExportedAt={store.state.settings.lastExportedAt}
               hasPersonalData={
                 (store.state.schedulePlans?.length || 0) +
@@ -213,8 +279,9 @@ export default function App() {
               birthdays={store.state.birthdays}
               onMarkChoreDone={store.markChoreDone}
               onTogglePlan={store.toggleSchedulePlan}
-              onOpenSchedule={() => setActiveTab("schedule")}
-              onOpenTrain={() => setActiveTab("train")}
+              onSavePlan={store.saveSchedulePlan}
+              onOpenSchedule={() => navigate("schedule")}
+              onOpenTrain={() => navigate("train")}
               onStartSleep={store.startSleep}
               onEndSleep={store.endSleep}
               onAddTransaction={store.addTransaction}
@@ -227,16 +294,19 @@ export default function App() {
           )}
           {activeTab === "schedule" && (
             <ScheduleTab
+              subTabTarget={subTabTarget}
               todayKey={store.todayKey}
               plans={store.state.schedulePlans}
               deadlines={store.state.deadlines}
               timetable={store.state.timetable}
               dailyLogs={store.state.dailyLogs}
+              reminderLeadMinutes={store.state.settings.reminderLeadMinutes ?? 15}
               onSavePlan={store.saveSchedulePlan}
               onTogglePlan={store.toggleSchedulePlan}
               onDeletePlan={store.deleteSchedulePlan}
               onSaveDeadline={store.saveDeadline}
               onToggleDeadline={store.toggleDeadline}
+              onToggleDeadlineSubtask={store.toggleDeadlineSubtask}
               onDeleteDeadline={store.deleteDeadline}
               onCreateSpacedReview={store.createSpacedReviewPlans}
             />
@@ -252,6 +322,7 @@ export default function App() {
               onCancelTimer={store.cancelTimer}
               onCompleteTimerEarly={store.completeTimerEarly}
               onSetTimerConfig={store.setTimerConfig}
+              onExtendTimer={store.extendTimer}
               onSetTimerTag={store.setTimerTag}
               onSetTimerMode={store.setTimerMode}
               onSetTimerDeadline={store.setTimerDeadline}
@@ -260,6 +331,7 @@ export default function App() {
               onStartSleep={store.startSleep}
               onEndSleep={store.endSleep}
               onAddWorkout={store.addWorkout}
+              onSaveWorkout={store.saveWorkout}
               onDeleteWorkout={store.deleteWorkout}
               onSaveExamLog={store.saveExamLog}
               onDeleteExamLog={store.deleteExamLog}
@@ -267,12 +339,14 @@ export default function App() {
           )}
           {activeTab === "vault" && (
             <VaultTab
+              subTabTarget={subTabTarget}
               state={store.state}
-              vaultPinHash={store.state.settings.vaultPinHash}
-              vaultUnlocked={!store.state.settings.vaultPinHash || vaultUnlocked}
-              onUnlockVault={() => setVaultUnlocked(true)}
-              onLockVault={() => setVaultUnlocked(false)}
+              vaultPinHash={vaultPinHash}
+              vaultUnlocked={isVaultUnlocked(vaultPinHash, unlockedPinHash)}
+              onUnlockVault={() => setUnlockedPinHash(vaultPinHash)}
+              onLockVault={() => setUnlockedPinHash(null)}
               onAddTransaction={store.addTransaction}
+              onSaveTransaction={store.saveTransaction}
               onDeleteTransaction={store.deleteTransaction}
               onSaveDebt={store.saveDebt}
               onToggleDebtSettled={store.toggleDebtSettled}
@@ -299,15 +373,22 @@ export default function App() {
         </div>
         <BottomNav
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={navigate}
           isTimerRunning={store.timer.status !== "idle"}
         />
 
         <GlobalSearchModal
           isOpen={isSearchOpen}
           state={store.state}
-          onNavigate={(tab) => setActiveTab(tab)}
+          onNavigate={navigate}
           onClose={() => setIsSearchOpen(false)}
+        />
+
+        <NotificationModal
+          isOpen={isNotificationOpen}
+          state={store.state}
+          onClose={() => setIsNotificationOpen(false)}
+          onUpdateSettings={store.updateSettings}
         />
 
         <SettingsModal
