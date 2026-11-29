@@ -3,10 +3,26 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --life-bg: #f4f4f5;
+    --life-ink: #18181b;
+    --life-progress-track: #e4e4e7;
+    --life-progress-fill: #6a57f2;
+  }
+
+  :root.dark,
+  :root[data-theme="dark"] {
+    --life-bg: #09090b;
+    --life-ink: #fafafa;
+    --life-progress-track: #27272a;
+    --life-progress-fill: #c4b5fd;
+  }
+
   html,
   body {
-    background-color: #09090b;
-    color: #fafafa;
+    background-color: var(--life-bg);
+    color: var(--life-ink);
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
     min-height: 100dvh;
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
@@ -28,6 +44,11 @@
 }
 
 @layer utilities {
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
   .min-h-dvh-safe {
     min-height: 100dvh;
   }
@@ -50,11 +71,55 @@
   }
 }
 
-.life-dialog { inset: 0; margin: 0; width: 100%; max-width: none; height: 100dvh; max-height: none; padding: 0; border: 0; background: transparent; color: inherit; }
-.life-dialog::backdrop { background: rgb(0 0 0 / 75%); backdrop-filter: blur(4px); }
-.life-dialog > div > div { max-height: 92dvh; overflow-y: auto; }
-button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -3px; }
-:focus-visible { outline: 3px solid #93c5fd !important; outline-offset: 2px; }
+.life-dialog {
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.life-dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+  backdrop-filter: blur(4px);
+}
+.countdown-progress {
+  appearance: none;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--life-progress-track);
+}
+.countdown-progress::-webkit-progress-bar {
+  background: var(--life-progress-track);
+}
+.countdown-progress::-webkit-progress-value {
+  background: var(--life-progress-fill);
+}
+.countdown-progress::-moz-progress-bar {
+  background: var(--life-progress-fill);
+}
+.life-dialog > div > div {
+  max-height: 92dvh;
+  overflow-y: auto;
+}
+button[aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+:focus-visible {
+  outline: 3px solid #93c5fd !important;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

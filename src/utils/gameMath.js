@@ -49,6 +49,8 @@ export const DAILY_REVIEW_REWARD = {
   xp: 15,
   coins: 10,
 };
+export const DAILY_CHECK_IN_REWARD = { stat: "DIS", xp: 10, coins: 5 };
+export const DAILY_WATER_REWARD = { stat: "STR", xp: 10, coins: 5 };
 
 export const STREAK_FREEZE_PRICE = 100;
 export const MIN_EARLY_COMPLETE_MINUTES = 5;

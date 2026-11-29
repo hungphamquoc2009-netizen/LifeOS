@@ -1,5 +1,5 @@
 import { createInitialState } from "../utils/seedData.js";
-import { getLogicalDateKey } from "../utils/dateUtils.js";
+import { formatDateKey, getLogicalDateKey } from "../utils/dateUtils.js";
 import { normalizeBackup } from "./schema.js";
 import { normalizeTimer } from "./focus.js";
 
@@ -109,7 +109,12 @@ export function fresh(now) {
 export function readSnapshot(storage, now) {
   const raw = storage.getItem(STORAGE_KEY);
   const data = raw === null ? fresh(now).state : JSON.parse(raw);
-  const state = normalizeBackup(data, getLogicalDateKey(new Date(now)));
+  const date = new Date(now);
+  const state = normalizeBackup(
+    data,
+    getLogicalDateKey(date),
+    formatDateKey(date),
+  );
   let timer = data.timer;
   if (raw && data.version !== 2 && !timer) {
     try {

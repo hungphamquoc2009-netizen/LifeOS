@@ -76,10 +76,7 @@ export function recordFocus(ctx, minutes, complete, at) {
   updateQualification(state, day, was);
   ctx.timer = idleTimer(tag.id, timer.plannedMinutes);
   ctx.sound = "timer";
-  notice(
-    ctx,
-    `Hoàn thành ${minutes} phút Focus. +${totalXp} XP, +${coins} Xu.`,
-  );
+  notice(ctx, `Hoàn thành ${minutes} phút tập trung.`);
 }
 
 export const focusActions = {
@@ -116,7 +113,7 @@ export const focusActions = {
   completeTimerEarly(ctx) {
     if (ctx.timer.status === "idle") return;
     const minutes = Math.floor(
-      ctx.timer.plannedMinutes - remainingAt(ctx.timer, ctx.now) / 60000,
+      (ctx.timer.plannedMinutes * 60000 - remainingAt(ctx.timer, ctx.now)) / 60000,
     );
     if (minutes < MIN_EARLY_COMPLETE_MINUTES)
       return warn(ctx, "Chưa đủ 5 phút để nhận thưởng.");

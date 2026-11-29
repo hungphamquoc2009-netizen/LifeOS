@@ -1,6 +1,10 @@
 import { migrateAwards } from "./migrateAwards.js";
-import { createInitialState, createEmptyDailyLog } from "../utils/seedData.js";
-import { formatDateKey, parseDateKey } from "../utils/dateUtils.js";
+import {
+  createInitialState,
+  createEmptyDailyLog,
+  TIMETABLE_DAYS,
+} from "../utils/seedData.js";
+import { isBirthdayDate, isDateKey as day } from "../utils/scheduleUtils.js";
 
 function requireValue(ok, field) {
   if (!ok) throw new Error(`Dữ liệu không hợp lệ ở mục ${field}.`);
@@ -8,17 +12,33 @@ function requireValue(ok, field) {
 const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const number = (v) => Number.isSafeInteger(v) && v >= 0;
 const string = (v) => typeof v === "string";
+export const nonBlankText = (v) => string(v) && Boolean(v.trim());
+export const isPositiveInteger = (v) => number(v) && v > 0;
+export const isWaterGoal = isPositiveInteger;
+export const isTheme = (v) => ["dark", "light", "system"].includes(v);
 const id = (v) =>
   string(v) && v.trim() && !(v in Object.prototype) && v !== "prototype";
-const day = (v) =>
-  string(v) &&
-  /^\d{4}-\d{2}-\d{2}$/.test(v) &&
-  formatDateKey(parseDateKey(v)) === v;
 const dateTime = (v) => string(v) && Number.isFinite(Date.parse(v));
+const isoTimestamp = (v) =>
+  dateTime(v) &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(v);
 const nullable = (predicate) => (v) => v === null || predicate(v);
 const stat = (v) => ["STR", "DIS", "INT"].includes(v);
 const bool = (v) => typeof v === "boolean";
+const timestamp = (v) =>
+  isoTimestamp(v) &&
+  day(v.slice(0, 10)) &&
+  /T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d/.test(v);
 const color = (v) => string(v) && /^#[a-f\d]{6}$/i.test(v);
+const countdownFields = {
+  title: nonBlankText,
+  targetDate: day,
+  createdAt: (value) => value === undefined || day(value),
+  pinned: bool,
+};
+export const isCountdown = (item) =>
+  record(item) &&
+  Object.entries(countdownFields).every(([key, test]) => test(item[key]));
 
 function fields(value, rules, label) {
   requireValue(record(value), label);
@@ -30,16 +50,210 @@ function rows(array, rules, name, defaults = {}) {
   const seen = new Set();
   return array.map((row, i) => {
     requireValue(record(row), name);
-    const item = { ...defaults, ...row };
+    // Preserve the serialized field order so a read-only sync doesn't rewrite the snapshot.
+    const item = { ...row };
+    for (const [key, value] of Object.entries(defaults)) {
+      if (!Object.hasOwn(item, key)) item[key] = structuredClone(value);
+    }
     fields(item, { id, ...rules }, name + "[" + i + "]");
     requireValue(!seen.has(item.id), name + ".id");
     seen.add(item.id);
     return item;
   });
 }
+
+const clockTime = (v) => string(v) && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);
+const optionalClockTime = (v) => v === "" || clockTime(v);
+const scheduleCategory = (v) =>
+  ["study", "work", "personal", "health", "other"].includes(v);
+export const schedulePlanDefaults = {
+  startTime: "",
+  endTime: "",
+  category: "personal",
+  location: "",
+  note: "",
+  completed: false,
+  repeat: "none",
+  completedDates: [],
+};
+const schedulePlanFields = {
+  title: nonBlankText,
+  date: day,
+  startTime: optionalClockTime,
+  endTime: optionalClockTime,
+  category: scheduleCategory,
+  location: string,
+  note: string,
+  completed: bool,
+  repeat: (v) => ["none", "weekly", "monthly"].includes(v),
+  completedDates: (v) =>
+    Array.isArray(v) && v.every(day) && new Set(v).size === v.length,
+};
+export function isSchedulePlan(plan) {
+  if (!record(plan)) return false;
+  const candidate = { repeat: "none", completedDates: [], ...plan };
+  if (
+    !Object.entries(schedulePlanFields).every(([key, test]) =>
+      test(candidate[key]),
+    )
+  ) {
+    return false;
+  }
+  if (plan.endTime && !plan.startTime) return false;
+  if (plan.startTime && plan.endTime && plan.startTime >= plan.endTime) {
+    return false;
+  }
+  return true;
+}
+export function isTimetableLesson(lesson) {
+  return (
+    record(lesson) &&
+    string(lesson.subject) &&
+    Boolean(lesson.subject.trim()) &&
+    clockTime(lesson.startTime) &&
+    clockTime(lesson.endTime) &&
+    lesson.startTime < lesson.endTime &&
+    string(lesson.note)
+  );
+}
+
+function normalizeTimetable(value) {
+  requireValue(record(value), "timetable");
+  requireValue(
+    Object.keys(value).every((key) => TIMETABLE_DAYS.includes(key)),
+    "timetable",
+  );
+  return Object.fromEntries(
+    TIMETABLE_DAYS.map((key) => {
+      const label = `timetable.${key}`;
+      const lessons = rows(
+        Object.hasOwn(value, key) ? value[key] : [],
+        {},
+        label,
+      );
+      requireValue(lessons.every(isTimetableLesson), label);
+      return [key, lessons];
+    }),
+  );
+}
+
+const oneOf =
+  (...values) =>
+  (value) =>
+    values.includes(value);
+const webUrl = (value) =>
+  value === "" ||
+  (string(value) && /^https?:\/\/[^\s]+$/i.test(value) && URL.canParse(value));
+
+// Actions and backup imports use the same field definitions.
+export const entrySchemas = {
+  deadlines: {
+    defaults: {
+      priority: "medium",
+      subject: "",
+      note: "",
+      completed: false,
+      completedAt: null,
+    },
+    fields: {
+      title: nonBlankText,
+      dueDate: day,
+      priority: oneOf("low", "medium", "high"),
+      subject: string,
+      note: string,
+      completed: bool,
+      completedAt: nullable(timestamp),
+    },
+  },
+  workouts: {
+    fields: {
+      name: nonBlankText,
+      value: isPositiveInteger,
+      unit: (v) => nonBlankText(v) && v.trim().length <= 20,
+      loggedAt: timestamp,
+    },
+  },
+  transactions: {
+    fields: {
+      type: oneOf("expense", "income"),
+      amount: isPositiveInteger,
+      category: oneOf(
+        "transport",
+        "study",
+        "entertainment",
+        "shopping",
+        "bills",
+        "other",
+      ),
+      title: nonBlankText,
+      dateKey: day,
+      createdAt: timestamp,
+    },
+  },
+  debts: {
+    defaults: { note: "", settled: false, settledAt: null },
+    fields: {
+      direction: oneOf("lent", "borrowed"),
+      person: nonBlankText,
+      amount: isPositiveInteger,
+      note: string,
+      dateKey: day,
+      settled: bool,
+      settledAt: nullable(timestamp),
+    },
+  },
+  savingsGoals: {
+    defaults: { savedAmount: 0, note: "" },
+    fields: {
+      title: nonBlankText,
+      targetAmount: isPositiveInteger,
+      savedAmount: number,
+      note: string,
+    },
+  },
+  recurringChores: {
+    defaults: { lastDoneDate: null, note: "" },
+    fields: {
+      title: nonBlankText,
+      intervalDays: isPositiveInteger,
+      lastDoneDate: nullable(day),
+      note: string,
+    },
+  },
+  birthdays: {
+    defaults: { note: "" },
+    fields: {
+      name: nonBlankText,
+      month: (v) => isPositiveInteger(v) && v <= 12,
+      day: (v) => isPositiveInteger(v) && v <= 31,
+      note: string,
+    },
+    validate: isBirthdayDate,
+  },
+  vaultNotes: {
+    defaults: { content: "", url: "", tag: "other", pinned: false },
+    fields: {
+      title: nonBlankText,
+      content: string,
+      url: webUrl,
+      tag: oneOf("study", "idea", "watch", "doc", "other"),
+      pinned: bool,
+      updatedAt: timestamp,
+    },
+  },
+};
+
+function normalizeEntries(name, value, label = name) {
+  const schema = entrySchemas[name];
+  const entries = rows(value, schema.fields, label, schema.defaults);
+  if (schema.validate) requireValue(entries.every(schema.validate), label);
+  return entries;
+}
+
 function normalizeLog(value, key) {
   requireValue(day(key) && record(value), "dailyLogs." + key);
-  const log = { ...createEmptyDailyLog(), ...value };
+  const emptyLog = createEmptyDailyLog();
+  const log = { ...emptyLog, ...value };
   const ids = (arr) =>
     Array.isArray(arr) && arr.every(id) && new Set(arr).size === arr.length;
   fields(
@@ -51,9 +265,26 @@ function normalizeLog(value, key) {
       coinsEarned: number,
       focusMinutes: number,
       focusByTag: record,
+      checkedInAt: nullable(isoTimestamp),
+      sleepMinutes: number,
+      sleepStartAt: nullable(timestamp),
+      sleepEndAt: nullable(timestamp),
+      waterCups: number,
+      waterRewarded: bool,
     },
     key,
   );
+  log.workouts = normalizeEntries("workouts", log.workouts, key + ".workouts");
+  for (const name of ["supplements", "bedtimeChecklist"]) {
+    const defaults = emptyLog[name];
+    requireValue(record(log[name]), key + "." + name);
+    log[name] = { ...defaults, ...log[name] };
+    fields(
+      log[name],
+      Object.fromEntries(Object.keys(defaults).map((item) => [item, bool])),
+      key + "." + name,
+    );
+  }
   for (const [tag, minutes] of Object.entries(log.focusByTag))
     requireValue(id(tag) && number(minutes), key + ".focusByTag");
   log.focusSessions = rows(
@@ -115,7 +346,7 @@ function normalizeLog(value, key) {
   }
   return log;
 }
-export function normalizeBackup(input, today) {
+export function normalizeBackup(input, today, calendarDate = today) {
   requireValue(
     record(input) && [undefined, 1, 2].includes(input.version),
     "phiên bản",
@@ -140,6 +371,7 @@ export function normalizeBackup(input, today) {
       streakFreezes: number,
       lastEvaluatedDate: nullable(day),
       lastQualifiedDate: nullable(day),
+      sleepingSince: nullable(timestamp),
     },
     "profile",
   );
@@ -149,6 +381,9 @@ export function normalizeBackup(input, today) {
       resetHour: (h) => number(h) && h <= 6,
       soundEnabled: bool,
       minimumViableMode: bool,
+      waterGoal: isWaterGoal,
+      weeklyBudget: isPositiveInteger,
+      theme: isTheme,
     },
     "settings",
   );
@@ -210,15 +445,53 @@ export function normalizeBackup(input, today) {
     tasks,
     rewards,
     redemptions,
+    ...Object.fromEntries(
+      Object.keys(entrySchemas)
+        .filter((name) => name !== "workouts")
+        .map((name) => [
+          name,
+          normalizeEntries(
+            name,
+            input[name] === undefined ? seed[name] : input[name],
+          ),
+        ]),
+    ),
+    countdowns: rows(
+      input.countdowns === undefined ? seed.countdowns : input.countdowns,
+      countdownFields,
+      "countdowns",
+      { createdAt: calendarDate },
+    ),
+    quickNotes: rows(
+      input.quickNotes === undefined ? seed.quickNotes : input.quickNotes,
+      { text: nonBlankText },
+      "quickNotes",
+    ),
+    schedulePlans: (() => {
+      const plans = rows(
+        input.schedulePlans === undefined
+          ? seed.schedulePlans
+          : input.schedulePlans,
+        schedulePlanFields,
+        "schedulePlans",
+        schedulePlanDefaults,
+      );
+      requireValue(plans.every(isSchedulePlan), "schedulePlans");
+      return plans;
+    })(),
+    timetable:
+      input.timetable === undefined
+        ? seed.timetable
+        : normalizeTimetable(input.timetable),
     dailyLogs,
   };
 }
-export function parseBackup(text, today) {
+export function parseBackup(text, today, calendarDate = today) {
   let data;
   try {
     data = JSON.parse(text);
   } catch {
     throw new Error("Tệp không phải JSON hợp lệ.");
   }
-  return normalizeBackup(data, today);
+  return normalizeBackup(data, today, calendarDate);
 }

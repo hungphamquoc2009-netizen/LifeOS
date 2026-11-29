@@ -1,0 +1,100 @@
+.life-bottom-nav {
+  --nav-surface: #fff;
+  --nav-text: #52525b;
+  --nav-text-active: #16151b;
+  --nav-icon-active: #fff;
+  --nav-border: rgb(22 21 27 / 10%);
+  --nav-active-bg: rgb(22 21 27 / 6%);
+  --nav-shadow: rgb(22 21 27 / 18%);
+  --nav-gradient: linear-gradient(120deg, #7b61ff, #3d8bff 55%, #1fb89a);
+  position: fixed;
+  z-index: 40;
+  inset: auto 12px max(10px, env(safe-area-inset-bottom, 0px));
+  pointer-events: none;
+}
+
+:where(.dark, [data-theme="dark"]) .life-bottom-nav {
+  --nav-surface: #18181b;
+  --nav-text: #a1a1aa;
+  --nav-text-active: #fafafa;
+  --nav-icon-active: #09090b;
+  --nav-border: rgb(255 255 255 / 8%);
+  --nav-active-bg: rgb(255 255 255 / 6%);
+  --nav-shadow: rgb(0 0 0 / 40%);
+  --nav-gradient: linear-gradient(120deg, #b7a4ff, #7db4ff 55%, #a5f2d3);
+}
+
+.life-bottom-nav-frame {
+  position: relative;
+  width: min(100%, 350px);
+  height: 64px;
+  margin-inline: auto;
+  filter: drop-shadow(0 8px 20px var(--nav-shadow));
+}
+
+.life-bottom-nav-bar {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 6px;
+  border-radius: 26px;
+  border: 1px solid var(--nav-border);
+  background: var(--nav-surface);
+  pointer-events: auto;
+}
+
+.life-bottom-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  border-radius: 20px;
+  color: var(--nav-text);
+  font-size: 13px;
+  font-weight: 700;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease,
+    transform 0.15s ease;
+}
+
+.life-bottom-nav-item:hover {
+  color: var(--nav-text-active);
+}
+
+.life-bottom-nav-item.is-active {
+  color: var(--nav-text-active);
+  background: var(--nav-active-bg);
+}
+
+.life-bottom-nav-pill {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 12px;
+  transition: transform 0.25s cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+.life-bottom-nav-item.is-active .life-bottom-nav-pill {
+  background: var(--nav-gradient);
+  color: var(--nav-icon-active);
+  box-shadow: 0 8px 18px -6px rgb(91 72 255 / 65%);
+}
+
+.life-bottom-nav-item:active .life-bottom-nav-pill {
+  transform: scale(0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .life-bottom-nav-item,
+  .life-bottom-nav-pill {
+    transition: none;
+  }
+  .life-bottom-nav-item:active .life-bottom-nav-pill {
+    transform: none;
+  }
+}

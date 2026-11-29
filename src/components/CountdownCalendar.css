@@ -1,0 +1,166 @@
+.milestone-calendar {
+  --calendar-surface: #fff;
+  --calendar-raised: #f5f3ef;
+  --calendar-ink: #16151b;
+  --calendar-muted: #57535f;
+  --calendar-accent: #6a57f2;
+  --calendar-on-accent: #fff;
+  --calendar-range: rgb(106 87 242 / 12%);
+  --calendar-line: rgb(22 21 27 / 12%);
+  --calendar-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  padding: 16px 12px 12px;
+  border: 1px solid var(--calendar-line);
+  border-radius: 24px;
+  background: var(--calendar-surface);
+  color: var(--calendar-ink);
+}
+
+:where(.dark, [data-theme="dark"]) .milestone-calendar {
+  --calendar-surface: #09090b;
+  --calendar-raised: #27272a;
+  --calendar-ink: #fafafa;
+  --calendar-muted: #a1a1aa;
+  --calendar-accent: #b7a4ff;
+  --calendar-on-accent: #18181b;
+  --calendar-range: rgb(183 164 255 / 20%);
+  --calendar-line: #3f3f46;
+}
+
+.milestone-calendar-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.milestone-calendar-pills > div {
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--calendar-raised);
+  color: var(--calendar-muted);
+  font-size: 12px;
+}
+
+.milestone-calendar-pills > div:last-child {
+  background: var(--calendar-surface);
+  box-shadow: inset 0 0 0 2px var(--calendar-accent);
+}
+
+.milestone-calendar-pills strong {
+  display: block;
+  color: var(--calendar-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.milestone-calendar-top,
+.milestone-calendar-top > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.milestone-calendar-top {
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.milestone-calendar-top button {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--calendar-raised);
+}
+
+.milestone-calendar-week,
+.milestone-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.milestone-calendar-week {
+  color: var(--calendar-muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.milestone-calendar-view {
+  overflow: hidden;
+  padding-block: 4px;
+}
+.milestone-calendar-grid {
+  grid-auto-rows: 38px;
+  animation: milestone-month-in 0.45s var(--calendar-ease) both;
+}
+@keyframes milestone-month-in {
+  from {
+    transform: translateX(var(--calendar-entry));
+    opacity: 0.2;
+  }
+}
+
+.milestone-calendar-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.milestone-calendar-cell[data-range]::before {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  background: var(--calendar-range);
+}
+.milestone-calendar-cell[data-range="start"]::before {
+  left: 50%;
+}
+.milestone-calendar-cell[data-range="end"]::before {
+  right: 50%;
+}
+.milestone-calendar-cell:nth-child(7n + 1)::before {
+  border-radius: 12px 0 0 12px;
+}
+.milestone-calendar-cell:nth-child(7n)::before {
+  border-radius: 0 12px 12px 0;
+}
+
+.milestone-calendar-cell button {
+  position: relative;
+  width: 100%;
+  max-width: 36px;
+  height: 33px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 650;
+  transition: background-color 0.2s var(--calendar-ease);
+}
+
+.milestone-calendar-cell button[data-endpoint="true"] {
+  background: var(--calendar-accent);
+  color: var(--calendar-on-accent);
+}
+
+.milestone-calendar-cell button[aria-pressed="true"]:not(:focus-visible) {
+  outline: none;
+}
+.milestone-calendar-cell button:focus-visible {
+  outline-offset: -3px;
+}
+.milestone-calendar-summary {
+  border-top: 1px solid var(--calendar-line);
+  padding-top: 8px;
+  color: var(--calendar-muted);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .milestone-calendar-grid {
+    animation: none;
+  }
+  .milestone-calendar-cell button {
+    transition: none;
+  }
+}

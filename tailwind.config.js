@@ -21,14 +21,11 @@ export default {
       },
       fontFamily: {
         sans: [
-          "-apple-system",
-          "BlinkMacSystemFont",
-          "SF Pro Display",
-          "SF Pro Text",
-          "Inter",
+          "Plus Jakarta Sans",
           "system-ui",
           "sans-serif",
         ],
+        mono: ["JetBrains Mono", "ui-monospace", "monospace"],
       },
     },
   },

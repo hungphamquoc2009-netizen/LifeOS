@@ -13,13 +13,215 @@
     />
     <meta name="apple-mobile-web-app-title" content="LifeOS" />
     <meta name="theme-color" content="#09090B" />
+    <style>
+      /*!
+       * From Uiverse.io by SouravBandyopadhyay - https://uiverse.io/SouravBandyopadhyay/rude-sloth-38
+       * MIT License, Copyright (c) SouravBandyopadhyay (Sourav Bandyopadhyay)
+       */
+      .lifeos-startup {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: #09090b;
+      }
+
+      .lifeos-hourglass {
+        position: relative;
+        width: 130px;
+        height: 130px;
+        border-radius: 50%;
+        background: rgb(71, 60, 60);
+      }
+
+      .lifeos-hourglass__body {
+        position: absolute;
+        top: 30px;
+        left: 40px;
+        width: 50px;
+        height: 70px;
+        perspective: 1000px;
+        animation: lifeos-hourglass-rotate 2s ease-in infinite;
+      }
+
+      .lifeos-hourglass__body,
+      .lifeos-hourglass__body > *,
+      .lifeos-hourglass__body > *::before,
+      .lifeos-hourglass__body > *::after {
+        transform-style: preserve-3d;
+      }
+
+      .lifeos-hourglass__top {
+        position: absolute;
+        top: -16px;
+        left: 3px;
+        width: 44px;
+        height: 44px;
+        border-radius: 50%;
+        background: #999;
+        transform: rotateX(90deg);
+      }
+
+      .lifeos-hourglass__glass {
+        position: absolute;
+        top: 32px;
+        left: 20px;
+        width: 10px;
+        height: 6px;
+        perspective: 100px;
+        background: #999;
+        opacity: 0.5;
+      }
+
+      .lifeos-hourglass__body > *::before,
+      .lifeos-hourglass__body > *::after {
+        content: "";
+        position: absolute;
+        box-sizing: content-box;
+      }
+
+      .lifeos-hourglass__glass::before,
+      .lifeos-hourglass__glass::after {
+        left: -17px;
+        width: 44px;
+        height: 28px;
+        background: #999;
+      }
+
+      .lifeos-hourglass__glass::before {
+        top: -27px;
+        border-radius: 0 0 25px 25px;
+      }
+
+      .lifeos-hourglass__glass::after {
+        bottom: -27px;
+        border-radius: 25px 25px 0 0;
+      }
+
+      .lifeos-hourglass__curves::before,
+      .lifeos-hourglass__curves::after {
+        top: 32px;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #333;
+        animation: lifeos-hourglass-curves 2s ease-in infinite;
+      }
+
+      .lifeos-hourglass__curves::before { left: 15px; }
+      .lifeos-hourglass__curves::after { left: 29px; }
+
+      .lifeos-hourglass__stream::before {
+        left: 24px;
+        width: 3px;
+        background: #fff;
+        animation: lifeos-hourglass-stream 2s ease-in infinite;
+      }
+
+      .lifeos-hourglass__stream::after {
+        top: 36px;
+        left: 19px;
+        border-left: 6px solid transparent;
+        border-right: 6px solid transparent;
+        border-bottom: 6px solid #fff;
+        animation: lifeos-hourglass-grain 2s ease-in infinite;
+      }
+
+      .lifeos-hourglass__sand::before,
+      .lifeos-hourglass__sand::after {
+        left: 6px;
+        perspective: 500px;
+        background: #fff;
+      }
+
+      .lifeos-hourglass__sand::before {
+        top: 8px;
+        width: 39px;
+        border-radius: 3px 3px 30px 30px;
+        animation: lifeos-hourglass-fill 2s ease-in infinite;
+      }
+
+      .lifeos-hourglass__sand::after {
+        border-radius: 30px 30px 3px 3px;
+        animation: lifeos-hourglass-deplete 2s ease-in infinite;
+      }
+
+      @keyframes lifeos-hourglass-rotate {
+        0% { transform: rotateX(0deg); }
+        50%, 100% { transform: rotateX(180deg); }
+      }
+
+      @keyframes lifeos-hourglass-curves {
+        0%, 40%, 100% { opacity: 1; }
+        25%, 30% { opacity: 0; }
+      }
+
+      @keyframes lifeos-hourglass-stream {
+        0% { height: 0; top: 35px; }
+        50% { height: 0; top: 45px; }
+        60%, 85% { height: 35px; top: 8px; }
+        100% { height: 0; top: 8px; }
+      }
+
+      @keyframes lifeos-hourglass-grain {
+        0%, 50%, 91%, 100% { opacity: 0; }
+        51%, 90% { opacity: 1; }
+      }
+
+      @keyframes lifeos-hourglass-fill {
+        0% { opacity: 0; height: 0; }
+        60% { opacity: 1; height: 0; }
+        100% { opacity: 1; height: 17px; }
+      }
+
+      @keyframes lifeos-hourglass-deplete {
+        0% { opacity: 0; top: 45px; height: 17px; width: 38px; left: 6px; }
+        1%, 24% { opacity: 1; top: 45px; height: 17px; width: 38px; left: 6px; }
+        25%, 50% { opacity: 1; top: 41px; height: 17px; width: 38px; left: 6px; }
+        90% { opacity: 1; top: 41px; height: 0; width: 10px; left: 20px; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .lifeos-hourglass__body,
+        .lifeos-hourglass__body > *::before,
+        .lifeos-hourglass__body > *::after {
+          animation: none;
+        }
+
+        .lifeos-hourglass__sand::after {
+          top: 45px;
+          width: 38px;
+          height: 17px;
+        }
+
+        .lifeos-hourglass__stream::after { opacity: 0; }
+      }
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;display=swap"
+    />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon.svg" />
     <title>LifeOS</title>
   </head>
-  <body class="bg-[#09090B] text-[#FAFAFA] antialiased">
-    <div id="root"></div>
+  <body class="antialiased">
+    <div id="root">
+      <div class="lifeos-startup" role="status" aria-label="Đang tải LifeOS…">
+        <div class="lifeos-hourglass" aria-hidden="true">
+          <div class="lifeos-hourglass__body">
+            <div class="lifeos-hourglass__curves"></div>
+            <div class="lifeos-hourglass__top"></div>
+            <div class="lifeos-hourglass__sand"></div>
+            <div class="lifeos-hourglass__stream"></div>
+            <div class="lifeos-hourglass__glass"></div>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

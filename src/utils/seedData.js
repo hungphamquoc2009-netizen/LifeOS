@@ -61,6 +61,56 @@ export const DEFAULT_REWARDS = [
   },
 ];
 
+export const TIMETABLE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+export const SUPPLEMENT_SLOTS = ["noon", "evening"];
+export const BEDTIME_STEPS = {
+  phone: "Cất điện thoại",
+  bag: "Soạn đồ cho ngày mai",
+  alarm: "Đặt báo thức",
+};
+
+const sampleLessons = [
+  [
+    ["Toán", "07:30", "08:15"],
+    ["Ngữ văn", "08:25", "09:10"],
+  ],
+  [
+    ["Tiếng Anh", "07:30", "08:15"],
+    ["Vật lý", "08:25", "09:10"],
+  ],
+  [
+    ["Hóa học", "07:30", "08:15"],
+    ["Toán", "08:25", "09:10"],
+  ],
+  [
+    ["Ngữ văn", "07:30", "08:15"],
+    ["Tin học", "09:20", "10:05"],
+  ],
+  [
+    ["Sinh học", "07:30", "08:15"],
+    ["Tiếng Anh", "08:25", "09:10"],
+  ],
+  [["Thể dục", "08:00", "08:45"]],
+  [],
+];
+
+function createDefaultTimetable() {
+  return Object.fromEntries(
+    TIMETABLE_DAYS.map((day, index) => [
+      day,
+      sampleLessons[index].map(
+        ([subject, startTime, endTime], lessonIndex) => ({
+          id: `sample-${day}-${lessonIndex + 1}`,
+          subject,
+          startTime,
+          endTime,
+          note: "",
+        }),
+      ),
+    ]),
+  );
+}
+
 export function createEmptyDailyLog() {
   return {
     focusMinutes: 0,
@@ -71,6 +121,15 @@ export function createEmptyDailyLog() {
     completedHabitIds: [],
     completedTaskIds: [],
     review: null,
+    checkedInAt: null,
+    sleepMinutes: 0,
+    sleepStartAt: null,
+    sleepEndAt: null,
+    workouts: [],
+    waterCups: 0,
+    waterRewarded: false,
+    supplements: { noon: false, evening: false },
+    bedtimeChecklist: { phone: false, bag: false, alarm: false },
     xpEarned: 0,
     coinsEarned: 0,
   };
@@ -88,6 +147,7 @@ export function createInitialState(todayKey) {
       longestStreak: 0,
       lastQualifiedDate: null,
       lastEvaluatedDate: todayKey,
+      sleepingSince: null,
     },
     stats: {
       INT: 0,
@@ -95,15 +155,29 @@ export function createInitialState(todayKey) {
       DIS: 0,
     },
     settings: {
+      theme: "dark",
       resetHour: 4,
       soundEnabled: true,
       minimumViableMode: false,
+      waterGoal: 8,
+      weeklyBudget: 500000,
     },
     tags: DEFAULT_TAGS,
     habits: DEFAULT_HABITS,
     tasks: [],
     rewards: DEFAULT_REWARDS,
     redemptions: [],
+    countdowns: [],
+    quickNotes: [],
+    schedulePlans: [],
+    deadlines: [],
+    transactions: [],
+    debts: [],
+    savingsGoals: [],
+    recurringChores: [],
+    birthdays: [],
+    vaultNotes: [],
+    timetable: createDefaultTimetable(),
     dailyLogs: {
       [todayKey]: createEmptyDailyLog(),
     },

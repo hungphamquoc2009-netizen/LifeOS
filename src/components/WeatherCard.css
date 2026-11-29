@@ -1,0 +1,336 @@
+/*!
+ * Base sunset palette from Uiverse.io by KSAplay - https://uiverse.io/KSAplay/strong-donkey-70
+ * MIT License, Copyright (c) 2026 KSAplay (Kenny)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+
+.weather-landscape {
+  --sky-bg: linear-gradient(0deg, #f7e157, #e96594);
+  --sky-scrim: linear-gradient(
+    to bottom,
+    rgb(58 23 46 / 64%),
+    rgb(70 26 59 / 40%) 40%,
+    transparent 67%,
+    rgb(255 255 255 / 14%)
+  );
+  --sun-color: #ffffff;
+  --sun-glow: rgb(255 255 255 / 85%);
+  --ocean-bg: linear-gradient(0deg, #f1c07d, #f7da96);
+  --reflection-bg: rgb(255 255 255 / 55%);
+  --hill-back: #e6b29d;
+  --shadow-back: #f1c7a0;
+  --hill-middle: #c29182;
+  --shadow-middle: #e5bb96;
+  --hill-left: #b77873;
+  --hill-right: #a16773;
+  --tree-front: #b77873;
+  --tree-right: #a16773;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background: var(--sky-bg);
+}
+
+.weather-landscape[data-scene="day"] {
+  --sky-bg: linear-gradient(180deg, #3b82c4 0%, #76b6eb 58%, #cde6fb 100%);
+  --sky-scrim: linear-gradient(
+    to bottom,
+    rgb(15 39 74 / 52%),
+    rgb(22 57 104 / 24%) 45%,
+    transparent 74%
+  );
+  --sun-color: #fef9c3;
+  --sun-glow: rgb(254 240 138 / 85%);
+  --ocean-bg: linear-gradient(0deg, #3377b8, #63a7df);
+  --reflection-bg: rgb(255 255 255 / 45%);
+  --hill-back: #86a9cc;
+  --shadow-back: #a6c4e0;
+  --hill-middle: #658bb3;
+  --shadow-middle: #84a7cc;
+  --hill-left: #4b7099;
+  --hill-right: #3e6087;
+  --tree-front: #3b5d82;
+  --tree-right: #315073;
+}
+
+.weather-landscape[data-scene="night"] {
+  --sky-bg: linear-gradient(180deg, #0b132b 0%, #1c2541 60%, #2d3e66 100%);
+  --sky-scrim: linear-gradient(
+    to bottom,
+    rgb(5 10 24 / 55%),
+    rgb(9 15 34 / 22%) 45%,
+    transparent 75%
+  );
+  --sun-color: #e2e8f0;
+  --sun-glow: rgb(203 213 225 / 55%);
+  --ocean-bg: linear-gradient(0deg, #0f1c3a, #1d315c);
+  --reflection-bg: rgb(203 213 225 / 26%);
+  --hill-back: #283655;
+  --shadow-back: #36476d;
+  --hill-middle: #1e2942;
+  --shadow-middle: #2a3959;
+  --hill-left: #161f33;
+  --hill-right: #111827;
+  --tree-front: #141c2e;
+  --tree-right: #0f1626;
+}
+
+.weather-landscape[data-scene="rain"] {
+  --sky-bg: linear-gradient(180deg, #334155 0%, #475569 58%, #64748b 100%);
+  --sky-scrim: linear-gradient(
+    to bottom,
+    rgb(15 23 42 / 58%),
+    rgb(30 41 59 / 28%) 48%,
+    transparent 76%
+  );
+  --ocean-bg: linear-gradient(0deg, #2b394d, #43556e);
+  --reflection-bg: rgb(226 232 240 / 24%);
+  --hill-back: #526277;
+  --shadow-back: #65778e;
+  --hill-middle: #3e4d61;
+  --shadow-middle: #4e6077;
+  --hill-left: #313f52;
+  --hill-right: #273344;
+  --tree-front: #2a3748;
+  --tree-right: #222d3c;
+}
+
+.weather-landscape::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: var(--sky-scrim);
+}
+
+.weather-landscape > *,
+.weather-landscape__ocean > * {
+  position: absolute;
+}
+
+.weather-landscape__sun {
+  bottom: 39%;
+  left: 24%;
+  display: grid;
+  width: 45px;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--sun-color);
+  box-shadow: 0 0 16px var(--sun-glow);
+}
+
+.weather-landscape[data-scene="rain"] .weather-landscape__sun {
+  display: none;
+}
+
+.weather-landscape__sun::before,
+.weather-landscape__sun::after {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: inherit;
+  background: var(--sun-color);
+  content: "";
+}
+
+.weather-landscape__sun::before {
+  width: 134%;
+  opacity: 0.13;
+}
+
+.weather-landscape__sun::after {
+  width: 118%;
+  opacity: 0.42;
+}
+
+.weather-landscape__stars {
+  inset: 0;
+  background-image:
+    radial-gradient(1.5px 1.5px at 14% 22%, rgb(248 250 252 / 80%), transparent),
+    radial-gradient(1.5px 1.5px at 36% 15%, rgb(248 250 252 / 65%), transparent),
+    radial-gradient(2px 2px at 58% 28%, rgb(248 250 252 / 70%), transparent),
+    radial-gradient(1.5px 1.5px at 78% 18%, rgb(248 250 252 / 75%), transparent),
+    radial-gradient(1px 1px at 88% 36%, rgb(248 250 252 / 65%), transparent),
+    radial-gradient(1.5px 1.5px at 26% 42%, rgb(248 250 252 / 55%), transparent);
+}
+
+.weather-landscape__clouds {
+  inset: 14% 0 auto;
+  height: 54px;
+  opacity: 0.55;
+}
+
+.weather-landscape__cloud {
+  position: absolute;
+  height: 22px;
+  border-radius: 999px;
+  background: rgb(203 213 225 / 45%);
+}
+
+.weather-landscape__cloud--1 {
+  top: 6px;
+  left: 10%;
+  width: 82px;
+  box-shadow: 24px -8px 0 6px rgb(203 213 225 / 35%);
+}
+
+.weather-landscape__cloud--2 {
+  top: 22px;
+  right: 14%;
+  width: 96px;
+  box-shadow: -20px -7px 0 5px rgb(203 213 225 / 30%);
+}
+
+.weather-landscape__rain {
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    -75deg,
+    transparent 0 18px,
+    rgb(226 232 240 / 16%) 18px 19.5px,
+    transparent 19.5px 38px
+  );
+}
+
+.weather-landscape__ocean {
+  inset: auto 0 0;
+  height: 28%;
+  overflow: hidden;
+  background: var(--ocean-bg);
+}
+
+.weather-landscape__reflection {
+  z-index: 1;
+  background: var(--reflection-bg);
+  clip-path: polygon(0 50%, 40% 0, 60% 0, 100% 50%, 60% 100%, 40% 100%);
+}
+
+.weather-landscape__reflection:nth-child(1) {
+  top: 5%;
+  left: 26%;
+  width: 18%;
+  height: 5px;
+}
+
+.weather-landscape__reflection:nth-child(2) {
+  top: 15%;
+  left: 32%;
+  width: 36%;
+  height: 4px;
+}
+
+.weather-landscape__reflection:nth-child(3) {
+  top: 27%;
+  right: 15%;
+  width: 27%;
+  height: 2px;
+}
+
+.weather-landscape__reflection:nth-child(4) {
+  top: 37%;
+  right: 28%;
+  width: 32%;
+  height: 2px;
+}
+
+.weather-landscape__reflection:nth-child(5) {
+  top: 46%;
+  right: 8%;
+  width: 32%;
+  height: 3px;
+}
+
+.weather-landscape__hill,
+.weather-landscape__shadow {
+  border-radius: 50%;
+}
+
+.weather-landscape__hill--back,
+.weather-landscape__shadow--back {
+  right: -25%;
+  width: 68%;
+  height: 40px;
+}
+
+.weather-landscape__hill--back {
+  bottom: 20%;
+  background: var(--hill-back);
+}
+
+.weather-landscape__shadow--back {
+  top: -30%;
+  background: var(--shadow-back);
+}
+
+.weather-landscape__hill--middle,
+.weather-landscape__shadow--middle {
+  right: -36%;
+  width: 68%;
+  height: 80px;
+}
+
+.weather-landscape__hill--middle {
+  bottom: 10%;
+  background: var(--hill-middle);
+}
+
+.weather-landscape__shadow--middle {
+  top: -65%;
+  background: var(--shadow-middle);
+}
+
+.weather-landscape__hill--left,
+.weather-landscape__hill--right {
+  width: 158%;
+  height: 150px;
+}
+
+.weather-landscape__hill--left {
+  bottom: -28%;
+  left: -100%;
+  background: var(--hill-left);
+}
+
+.weather-landscape__hill--right {
+  right: -100%;
+  bottom: -40%;
+  background: var(--hill-right);
+}
+
+.weather-landscape__tree {
+  width: 50px;
+  color: var(--tree-front);
+}
+
+.weather-landscape__tree--left {
+  bottom: 27%;
+  left: 4%;
+}
+
+.weather-landscape__tree--middle {
+  bottom: 21%;
+  left: 25%;
+}
+
+.weather-landscape__tree--right {
+  right: 2%;
+  bottom: 17%;
+  width: 62px;
+  color: var(--tree-right);
+}

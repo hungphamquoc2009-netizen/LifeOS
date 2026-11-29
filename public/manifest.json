@@ -1,7 +1,7 @@
 {
-  "name": "LifeOS — RPG Daily Tracker",
+  "name": "LifeOS — Lịch trình & Đời sống",
   "short_name": "LifeOS",
-  "description": "Quản lý hoạt động hằng ngày phong cách RPG Gamification chuẩn iOS PWA.",
+  "description": "Quản lý lịch trình, thời khóa biểu, thời tiết và thói quen hằng ngày.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090B",

@@ -1,5 +1,7 @@
 import {
+  DAILY_CHECK_IN_REWARD,
   DAILY_REVIEW_REWARD,
+  DAILY_WATER_REWARD,
   DIFFICULTY_REWARDS,
   getHabitReward,
   getTaskReward,
@@ -23,6 +25,8 @@ export function migrateAwards(day, log, habits, tasks, stats) {
     ...Object.values(log.habitAwards),
   ];
   if (log.review) accounted.push(DAILY_REVIEW_REWARD);
+  if (log.checkedInAt) accounted.push(DAILY_CHECK_IN_REWARD);
+  if (log.waterRewarded) accounted.push(DAILY_WATER_REWARD);
   const xp =
     log.xpEarned - accounted.reduce((total, entry) => total + entry.xp, 0);
   const coins =

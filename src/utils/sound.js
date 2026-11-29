@@ -94,20 +94,6 @@ export function playTimerDone(enabled = true) {
   });
 }
 
-export function playLevelUp(enabled = true) {
-  if (!enabled) return;
-  const notes = [523.25, 659.25, 783.99, 1046.5];
-  notes.forEach((freq, index) => {
-    playTone({
-      frequency: freq,
-      duration: index === notes.length - 1 ? 0.36 : 0.11,
-      type: "triangle",
-      gain: 0.14,
-      delay: index * 0.09,
-    });
-  });
-}
-
 export function playPurchase(enabled = true) {
   if (!enabled) return;
   playTone({ frequency: 880, duration: 0.07, type: "sine", gain: 0.1, delay: 0 });

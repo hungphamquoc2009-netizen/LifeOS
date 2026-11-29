@@ -7,13 +7,10 @@ import {
   STORAGE_KEY,
   transact,
 } from "../store/storage.js";
-import { habitStreak, qualifies } from "../store/progress.js";
 import { remainingAt } from "../store/focus.js";
 import { getLogicalDateKey } from "../utils/dateUtils.js";
 import { createEmptyDailyLog } from "../utils/seedData.js";
-import { getLevelInfo } from "../utils/gameMath.js";
 import {
-  playLevelUp,
   playPurchase,
   playSuccess,
   playTick,
@@ -39,7 +36,6 @@ export function useLifeOSStore() {
   const [snapshot, setSnapshot] = useState(load);
   const [queue, setQueue] = useState([]);
   const [storageError, setStorageError] = useState("");
-  const [levelUpInfo, setLevelUpInfo] = useState(null);
   const { state, timer } = snapshot;
   const todayKey = getLogicalDateKey(new Date(), state.settings.resetHour);
   const toast = queue[0];
@@ -70,10 +66,6 @@ export function useLifeOSStore() {
     const enabled = result.state.settings.soundEnabled;
     sounds[result.sound]?.(enabled);
     if (result.vibrate) navigator.vibrate?.(50);
-    if (result.levelUp) {
-      setLevelUpInfo(result.levelUp);
-      playLevelUp(enabled);
-    }
     return result.ok;
   }, []);
   const actions = useMemo(
@@ -112,13 +104,17 @@ export function useLifeOSStore() {
       timer.status === "running"
         ? Math.min(+reset, timer.targetEndTime)
         : +reset;
-    const handle = setTimeout(
-      () => run("sync"),
-      Math.max(storageError ? 30000 : 10, target - now),
-    );
+    let handle;
+    function schedule() {
+      handle = setTimeout(() => {
+        if (Date.now() < target) schedule();
+        else void run("sync");
+      }, Math.max(storageError ? 30000 : 10, target - Date.now() + 100));
+    }
+    schedule();
     return () => clearTimeout(handle);
   }, [
-    todayKey,
+    state.profile.lastEvaluatedDate,
     state.settings.resetHour,
     timer.status,
     timer.targetEndTime,
@@ -159,14 +155,6 @@ export function useLifeOSStore() {
     todayLog,
     toast,
     dismissToast,
-    levelUpInfo,
-    dismissLevelUp: () => setLevelUpInfo(null),
-    isTodayQualified: qualifies(todayLog),
-    getHabitStreak: (id) => habitStreak(state, todayKey, id),
-    characterLevel: getLevelInfo(state.profile.totalXp),
-    statLevels: Object.fromEntries(
-      Object.entries(state.stats).map(([stat, xp]) => [stat, getLevelInfo(xp)]),
-    ),
     exportData: async () => {
       try {
         const saved = await exclusive(
