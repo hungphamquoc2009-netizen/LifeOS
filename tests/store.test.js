@@ -6,7 +6,10 @@ import { useLifeOSStore } from "../src/hooks/useLifeOSStore.js";
 import { fresh, transact, STORAGE_KEY } from "../src/store/storage.js";
 import { transition } from "../src/store/actions.js";
 import { parseBackup } from "../src/store/schema.js";
-import { remainingAt } from "../src/store/focus.js";
+import { elapsedAt, remainingAt } from "../src/store/focus.js";
+import { computeCategoryBreakdown } from "../src/utils/financeStats.js";
+import { hashVaultPin, verifyVaultPin } from "../src/utils/pinHash.js";
+import { getWorkoutHeatmap, getWorkoutRecords } from "../src/utils/workoutStats.js";
 import {
   buildScheduleIcs,
   getExportablePlans,
@@ -19,6 +22,7 @@ import {
   daysUntilBirthday,
   getChoreStatus,
 } from "../src/utils/scheduleUtils.js";
+import { formatDateKey, getLogicalDateKey } from "../src/utils/dateUtils.js";
 import { computeWeeklySummary } from "../src/utils/weeklySummary.js";
 
 const at = (day, hour = 12, min = 0) => +new Date(2026, 10, day, hour, min);
@@ -378,7 +382,7 @@ test("daily utilities normalize old backups, round-trip new data and reject malf
   assert.deepEqual(legacy.countdowns, []);
   assert.deepEqual(legacy.quickNotes, []);
   assert.equal(legacy.settings.waterGoal, 8);
-  assert.equal(legacy.settings.theme, "dark");
+  assert.equal(legacy.settings.theme, "light");
   assert.equal(legacy.dailyLogs[day].waterCups, 0);
   assert.equal(legacy.dailyLogs[day].waterRewarded, false);
   assert.deepEqual(legacy.dailyLogs[day].supplements, {
@@ -810,10 +814,12 @@ test("sleep survives midnight, rounds on check-in and accumulates additional ses
   const s = scenario(at(27, 23, 30));
   const start = await s.run("startSleep");
   assert.equal(start.notices[0].message, "Chúc ngủ ngon!");
+  assert.equal(start.sound, "tick");
   s.setTime(at(28, 7) - 29000);
   await s.run("startSleep");
   const checkIn = await s.run("checkInToday");
   assert.equal(checkIn.notices[0].message, "Đã thức dậy · Ngủ 7g 30p");
+  assert.equal(checkIn.sound, "success");
   let log = s.read().dailyLogs["2026-11-28"];
   assert.equal(log.sleepStartAt, new Date(at(27, 23, 30)).toISOString());
   assert.equal(log.sleepEndAt, log.checkedInAt);
@@ -829,7 +835,8 @@ test("sleep survives midnight, rounds on check-in and accumulates additional ses
   assert.equal(s.read().profile.totalXp, 10);
   await s.run("startSleep");
   s.setTime(at(30, 2));
-  await s.run("endSleep");
+  const wake = await s.run("endSleep");
+  assert.equal(wake.sound, "success");
   assert.equal(s.read().dailyLogs["2026-11-29"].sleepMinutes, 1440);
 });
 
@@ -856,6 +863,27 @@ test("finance actions validate amounts, retain settlement on edits and serialize
       false,
     );
   }
+  for (const budgetPeriodDays of [0, -7, 3651, "30", 7.5]) {
+    assert.equal(
+      (await s.run("updateSettings", { budgetPeriodDays })).ok,
+      false,
+    );
+  }
+  assert.equal(
+    (await s.run("updateSettings", { budgetConfigured: "yes" })).ok,
+    false,
+  );
+  const configured = await s.run("updateSettings", {
+    weeklyBudget: 2000000,
+    budgetPeriodDays: 30,
+    budgetConfigured: true,
+  });
+  assert.equal(configured.ok, true);
+  assert.equal(configured.sound, "success");
+  assert.equal(s.read().settings.weeklyBudget, 2000000);
+  assert.equal(s.read().settings.budgetPeriodDays, 30);
+  assert.equal(s.read().settings.budgetConfigured, true);
+  await s.run("updateSettings", { weeklyBudget: 800000 });
   assert.equal(s.read().settings.weeklyBudget, 800000);
   assert.equal(s.read().settings.waterGoal, 8);
   const transaction = {
@@ -1005,6 +1033,8 @@ test("weekly summary includes exactly seven days and averages only recorded slee
     weeklyBudget: 500000,
     completedDeadlines: 0,
     checkInDays: 0,
+    avgEnergy: 0,
+    highlights: [],
   };
   assert.deepEqual(computeWeeklySummary(state, today), empty);
   for (const day of [21, 22, 28, 29]) {
@@ -1043,7 +1073,35 @@ test("weekly summary includes exactly seven days and averages only recorded slee
     weeklyBudget: 700000,
     completedDeadlines: 2,
     checkInDays: 2,
+    avgEnergy: 0,
+    highlights: [],
   });
+});
+
+test("weekly summary counts calendar-day transactions and completed deadlines logged at 01:00 AM before reset", async () => {
+  const earlyMorning = at(29, 1);
+  const s = scenario(earlyMorning);
+  const logicalToday = getLogicalDateKey(new Date(earlyMorning), 4);
+  assert.equal(logicalToday, "2026-11-28");
+  assert.equal(formatDateKey(new Date(earlyMorning)), "2026-11-29");
+
+  await s.run("addTransaction", {
+    type: "expense",
+    category: "other",
+    title: "Ăn đêm",
+    amount: 45000,
+  });
+  const { id: deadlineId } = await s.run("saveDeadline", null, {
+    title: "Nộp bài sớm",
+    dueDate: "2026-11-29",
+  });
+  await s.run("toggleDeadline", deadlineId);
+  await s.run("addWorkout", { name: "Giãn cơ", value: 10, unit: "phút" });
+
+  const summary = computeWeeklySummary(s.read(), logicalToday, earlyMorning);
+  assert.equal(summary.weeklyExpense, 45000);
+  assert.equal(summary.completedDeadlines, 1);
+  assert.equal(summary.workoutCount, 1);
 });
 
 test("export eligibility and ICS agree for recurring, all-day and overnight plans", () => {
@@ -1086,6 +1144,8 @@ test("legacy JSON gets independent defaults and round-trips without a second sto
   legacy.schedulePlans = ["a", "b"].map((id) => ({ id, title: id, date: day }));
   delete legacy.profile.sleepingSince;
   delete legacy.settings.weeklyBudget;
+  delete legacy.settings.budgetPeriodDays;
+  delete legacy.settings.budgetConfigured;
   const lists = [
     "deadlines",
     "transactions",
@@ -1102,6 +1162,12 @@ test("legacy JSON gets independent defaults and round-trips without a second sto
     const normalized = parseBackup(JSON.stringify({ ...legacy, version }), day);
     assert.equal(normalized.profile.sleepingSince, null);
     assert.equal(normalized.settings.weeklyBudget, 500000);
+    assert.equal(normalized.settings.budgetPeriodDays, 7);
+    assert.equal(normalized.settings.budgetConfigured, false);
+    assert.equal(normalized.settings.lastExportedAt, null);
+    assert.equal(normalized.settings.vaultPinHash, null);
+    assert.deepEqual(normalized.examLogs, []);
+    assert.deepEqual(normalized.prepLists, []);
     const log = normalized.dailyLogs[day];
     assert.deepEqual(
       [log.sleepMinutes, log.sleepStartAt, log.sleepEndAt, log.workouts],
@@ -1255,7 +1321,9 @@ test("early focus completion uses whole elapsed minutes and a duration-only toas
   const s = scenario();
   await s.run("startTimer", 180);
   s.setTime(at(28, 12, 5) - 1);
-  assert.equal((await s.run("completeTimerEarly")).ok, false);
+  const tooEarly = await s.run("completeTimerEarly");
+  assert.equal(tooEarly.ok, false);
+  assert.equal(tooEarly.notices[0].message, "Chưa đủ 5 phút để lưu phiên tập trung.");
   s.setTime(at(28, 12, 5));
   const result = await s.run("completeTimerEarly");
   assert.equal(result.notices[0].message, "Hoàn thành 5 phút tập trung.");
@@ -1304,4 +1372,264 @@ test("useLifeOSStore exposes the expansion actions alongside data and the focus 
   assert.equal(store.state.profile.sleepingSince, null);
   assert.equal(store.state.settings.weeklyBudget, 500000);
   assert.deepEqual(store.todayLog.workouts, []);
+});
+
+test("expansion actions emit toast notices and feedback sounds", async () => {
+  const s = scenario();
+  const tx = await s.run("addTransaction", {
+    type: "expense",
+    category: "other",
+    title: "Gửi xe",
+    amount: 5000,
+  });
+  assert.equal(tx.sound, "success");
+  assert.equal(tx.notices.length, 1);
+
+  const deadline = await s.run("saveDeadline", null, {
+    title: "Ôn tập",
+    dueDate: "2026-11-30",
+  });
+  assert.equal(deadline.sound, "success");
+  assert.equal(deadline.notices.length, 1);
+
+  const deadlineDone = await s.run("toggleDeadline", deadline.id);
+  assert.equal(deadlineDone.sound, "success");
+  assert.equal(deadlineDone.notices[0].message, "Đã hoàn thành deadline.");
+  const deadlineReopen = await s.run("toggleDeadline", deadline.id);
+  assert.equal(deadlineReopen.sound, "tick");
+  assert.equal(deadlineReopen.notices[0].type, "info");
+
+  const workout = await s.run("addWorkout", {
+    name: "Đi bộ",
+    value: 30,
+    unit: "phút",
+  });
+  assert.equal(workout.sound, "success");
+  assert.equal(workout.notices.length, 1);
+
+  const debt = await s.run("saveDebt", null, {
+    direction: "lent",
+    person: "Bình",
+    amount: 50000,
+  });
+  assert.equal(debt.sound, "success");
+  assert.equal(debt.notices.length, 1);
+
+  const debtSettled = await s.run("toggleDebtSettled", debt.id);
+  assert.equal(debtSettled.sound, "success");
+  assert.equal(debtSettled.notices[0].message, "Đã đánh dấu đã trả.");
+  const debtUndo = await s.run("toggleDebtSettled", debt.id);
+  assert.equal(debtUndo.sound, "tick");
+  assert.equal(debtUndo.notices[0].type, "info");
+
+  const goal = await s.run("saveSavingsGoal", null, {
+    title: "Tai nghe",
+    targetAmount: 500000,
+  });
+  assert.equal(goal.sound, "success");
+  assert.equal(goal.notices.length, 1);
+
+  const deposit = await s.run("adjustSavingsGoal", goal.id, 50000);
+  assert.equal(deposit.sound, "success");
+  assert.equal(deposit.notices.length, 1);
+  const withdraw = await s.run("adjustSavingsGoal", goal.id, -10000);
+  assert.equal(withdraw.sound, "tick");
+  assert.equal(withdraw.notices[0].type, "info");
+
+  const chore = await s.run("saveChore", null, {
+    title: "Lau bàn",
+    intervalDays: 7,
+  });
+  assert.equal(chore.sound, "success");
+  assert.equal(chore.notices.length, 1);
+
+  const choreDone = await s.run("markChoreDone", chore.id);
+  assert.equal(choreDone.sound, "success");
+  assert.equal(choreDone.notices.length, 1);
+
+  const birthday = await s.run("saveBirthday", null, {
+    name: "Chi",
+    month: 5,
+    day: 12,
+  });
+  assert.equal(birthday.sound, "success");
+  assert.equal(birthday.notices.length, 1);
+
+  const note = await s.run("saveVaultNote", null, {
+    title: "Mẹo học",
+    content: "Pomodoro",
+  });
+  assert.equal(note.sound, "success");
+  assert.equal(note.notices.length, 1);
+
+  const editedNote = await s.run("saveVaultNote", note.id, {
+    content: "Pomodoro 25p",
+  });
+  assert.equal(editedNote.sound, "tick");
+  assert.equal(editedNote.notices[0].message, "Đã cập nhật ghi chú kho.");
+
+  for (const [action, args] of [
+    ["deleteDeadline", [deadline.id]],
+    ["deleteWorkout", ["2026-11-28", workout.id]],
+    ["deleteTransaction", [tx.id]],
+    ["deleteDebt", [debt.id]],
+    ["deleteSavingsGoal", [goal.id]],
+    ["deleteChore", [chore.id]],
+    ["deleteBirthday", [birthday.id]],
+    ["deleteVaultNote", [note.id]],
+  ]) {
+    const deleted = await s.run(action, ...args);
+    assert.equal(deleted.sound, "tick", action);
+    assert.equal(deleted.notices[0]?.type, "info", action);
+    const noop = await s.run(action, ...args);
+    assert.equal(noop.sound, undefined, `${action} noop`);
+    assert.deepEqual(noop.notices, [], `${action} noop`);
+  }
+});
+
+test("undo restore preserves active timer and restores deleted entries across collections", async () => {
+  const s = scenario();
+  await s.run("startTimer", 25);
+  const { id: planId } = await s.run("saveSchedulePlan", null, {
+    title: "Ôn tiếng Anh",
+    date: "2026-11-28",
+  });
+  await s.run("addQuickNote", "Mua bút");
+  const noteId = s.read().quickNotes[0].id;
+  const { id: workoutId } = await s.run("addWorkout", {
+    name: "Hít đất",
+    value: 20,
+    unit: "cái",
+  });
+
+  const delPlan = await s.run("deleteSchedulePlan", planId);
+  const delNote = await s.run("deleteQuickNote", noteId);
+  const delWorkout = await s.run("deleteWorkout", "2026-11-28", workoutId);
+  assert.equal(s.read().schedulePlans.length, 0);
+  assert.equal(s.read().quickNotes.length, 0);
+  assert.equal(s.read().dailyLogs["2026-11-28"].workouts.length, 0);
+
+  await s.run("restoreDeletedItem", delPlan.notices[0].undo);
+  await s.run("restoreDeletedItem", delNote.notices[0].undo);
+  await s.run("restoreDeletedItem", delWorkout.notices[0].undo);
+  assert.equal(s.read().schedulePlans[0].title, "Ôn tiếng Anh");
+  assert.equal(s.read().quickNotes[0].text, "Mua bút");
+  assert.equal(s.read().dailyLogs["2026-11-28"].workouts[0].name, "Hít đất");
+  assert.equal(s.read().timer.status, "running");
+});
+
+test("PIN hashing, backup export stamp, stopwatch focus + deadline linking, workout PR & heatmap", async () => {
+  const hash = await hashVaultPin("1234");
+  assert.equal(await verifyVaultPin("1234", hash), true);
+  assert.equal(await verifyVaultPin("9999", hash), false);
+
+  const s = scenario(at(28, 10, 0));
+  await s.run("updateSettings", { vaultPinHash: hash });
+  assert.equal(s.read().settings.vaultPinHash, hash);
+  await s.run("markBackupExported");
+  assert.equal(
+    s.read().settings.lastExportedAt,
+    new Date(at(28, 10, 0)).toISOString(),
+  );
+
+  const { id: dlId } = await s.run("saveDeadline", null, {
+    title: "Đồ án cuối kỳ",
+    dueDate: "2026-12-01",
+  });
+  await s.run("setTimerMode", "stopwatch");
+  await s.run("setTimerDeadline", dlId);
+  await s.run("startTimer");
+  s.setTime(at(28, 10, 4));
+  await s.run("pauseTimer");
+  assert.equal(elapsedAt(s.read().timer, at(28, 10, 4)), 4 * 60000);
+  assert.equal((await s.run("completeTimerEarly")).ok, false);
+
+  s.setTime(at(28, 10, 10));
+  await s.run("startTimer");
+  s.setTime(at(28, 10, 13));
+  const savedSession = await s.run("completeTimerEarly");
+  assert.equal(savedSession.ok, true);
+  assert.equal(s.read().timer.status, "idle");
+  assert.equal(s.read().dailyLogs["2026-11-28"].focusMinutes, 7);
+  assert.equal(s.read().dailyLogs["2026-11-28"].focusSessions[0].deadlineId, dlId);
+
+  const firstW = await s.run("addWorkout", { name: "Kéo xà", value: 10, unit: "cái" });
+  assert.equal(firstW.notices[0].message, "Đã lưu buổi tập.");
+  const prW = await s.run("addWorkout", { name: "kéo xà", value: 15, unit: "cái" });
+  assert.equal(prW.notices[0].message, "Kỷ lục mới! kéo xà: 15 cái");
+  const records = getWorkoutRecords(s.read().dailyLogs);
+  assert.equal(records[0].maxValue, 15);
+  const heatmap = getWorkoutHeatmap(s.read().dailyLogs, "2026-11-28", 12);
+  assert.equal(heatmap.days.length, 84);
+  assert.equal(heatmap.totalWorkouts, 2);
+});
+
+test("examLogs, daily reflection, spaced review, finance category breakdown, debt/goal wallet links & prepLists", async () => {
+  const s = scenario(at(28, 22, 15));
+  const { id: examId } = await s.run("saveExamLog", null, {
+    subject: "Toán",
+    title: "Đề thử 1",
+    score: 8.255,
+    maxScore: 10,
+    dateKey: "2026-11-28",
+    mistakeNote: "Quên điều kiện xác định",
+  });
+  assert.equal(s.read().examLogs[0].score, 8.26);
+  const delExam = await s.run("deleteExamLog", examId);
+  assert.equal(s.read().examLogs.length, 0);
+  await s.run("restoreDeletedItem", delExam.notices[0].undo);
+  assert.equal(s.read().examLogs.length, 1);
+
+  await s.run("saveDailyReflection", { energy: 5, highlight: "Hoàn thành đề Toán" });
+  const summary = computeWeeklySummary(s.read(), "2026-11-28", at(28, 22, 15));
+  assert.equal(summary.avgEnergy, 5);
+  assert.equal(summary.highlights[0].text, "Hoàn thành đề Toán");
+
+  await s.run("createSpacedReviewPlans", "Chương 1 Giải tích", "2026-11-28");
+  assert.deepEqual(
+    s.read().schedulePlans.map((p) => p.date),
+    ["2026-11-29", "2026-12-01", "2026-12-05", "2026-12-12"],
+  );
+
+  const { id: debtId } = await s.run("saveDebt", null, {
+    direction: "lent",
+    person: "Huy",
+    amount: 120000,
+  });
+  await s.run("toggleDebtSettled", debtId, true);
+  assert.equal(s.read().transactions[0].type, "income");
+  assert.equal(s.read().transactions[0].amount, 120000);
+
+  const { id: goalId } = await s.run("saveSavingsGoal", null, {
+    title: "Laptop",
+    targetAmount: 5000000,
+    savedAmount: 100000,
+  });
+  await s.run("adjustSavingsGoal", goalId, 200000, true);
+  await s.run("adjustSavingsGoal", goalId, -50000, true);
+  assert.equal(s.read().transactions.length, 3);
+  assert.equal(s.read().transactions[1].type, "expense");
+  assert.equal(s.read().transactions[2].type, "income");
+
+  const breakdown = computeCategoryBreakdown(
+    s.read().transactions,
+    7,
+    "2026-11-28",
+  );
+  assert.equal(breakdown.totalExpense, 200000);
+  assert.equal(breakdown.categories[0].percent, 100);
+
+  const { id: prepId } = await s.run("savePrepList", null, {
+    title: "Đi học",
+    items: [{ text: "Laptop" }, { text: "Sạc" }],
+  });
+  const firstItemId = s.read().prepLists[0].items[0].id;
+  await s.run("togglePrepListItem", prepId, firstItemId);
+  assert.equal(s.read().prepLists[0].items[0].done, true);
+  await s.run("resetPrepList", prepId);
+  assert.equal(s.read().prepLists[0].items[0].done, false);
+  const delPrep = await s.run("deletePrepList", prepId);
+  assert.equal(s.read().prepLists.length, 0);
+  await s.run("restoreDeletedItem", delPrep.notices[0].undo);
+  assert.equal(s.read().prepLists.length, 1);
 });

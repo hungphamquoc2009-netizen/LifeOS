@@ -7,7 +7,7 @@ import {
   STORAGE_KEY,
   transact,
 } from "../store/storage.js";
-import { remainingAt } from "../store/focus.js";
+import { elapsedAt, remainingAt } from "../store/focus.js";
 import { getLogicalDateKey } from "../utils/dateUtils.js";
 import { createEmptyDailyLog } from "../utils/seedData.js";
 import {
@@ -61,8 +61,13 @@ export function useLifeOSStore() {
     }
     setStorageError("");
     setSnapshot({ state: result.state, timer: result.timer });
-    if (result.notices.length)
-      setQueue((items) => [...items, ...result.notices]);
+    if (result.notices.length) {
+      setQueue((items) =>
+        result.notices.some((n) => n.undo)
+          ? [...result.notices, ...items]
+          : [...items, ...result.notices],
+      );
+    }
     const enabled = result.state.settings.soundEnabled;
     sounds[result.sound]?.(enabled);
     if (result.vibrate) navigator.vibrate?.(50);
@@ -101,7 +106,9 @@ export function useLifeOSStore() {
     reset.setHours(state.settings.resetHour, 0, 0, 0);
     if (reset <= now) reset.setDate(reset.getDate() + 1);
     const target =
-      timer.status === "running"
+      timer.status === "running" &&
+      timer.mode !== "stopwatch" &&
+      timer.targetEndTime
         ? Math.min(+reset, timer.targetEndTime)
         : +reset;
     let handle;
@@ -117,16 +124,27 @@ export function useLifeOSStore() {
     state.profile.lastEvaluatedDate,
     state.settings.resetHour,
     timer.status,
+    timer.mode,
     timer.targetEndTime,
     run,
     storageError,
   ]);
-  const { status, remainingMs, targetEndTime } = timer;
+  const { status, mode, remainingMs, targetEndTime, elapsedMs, startedAt } =
+    timer;
   useEffect(() => {
     const update = () => {
-      const seconds = Math.ceil(
-        remainingAt({ status, remainingMs, targetEndTime }, Date.now()) / 1000,
-      );
+      const snapshotTimer = {
+        status,
+        mode,
+        remainingMs,
+        targetEndTime,
+        elapsedMs,
+        startedAt,
+      };
+      const seconds =
+        mode === "stopwatch"
+          ? Math.floor(elapsedAt(snapshotTimer, Date.now()) / 1000)
+          : Math.ceil(remainingAt(snapshotTimer, Date.now()) / 1000);
       document.title =
         status === "idle"
           ? "LifeOS"
@@ -139,10 +157,11 @@ export function useLifeOSStore() {
     if (status !== "running") return;
     const handle = setInterval(update, 1000);
     return () => clearInterval(handle);
-  }, [status, remainingMs, targetEndTime]);
+  }, [status, mode, remainingMs, targetEndTime, elapsedMs, startedAt]);
   useEffect(() => {
     if (!toast) return;
-    const handle = setTimeout(dismissToast, 4500);
+    const delay = toast.undo ? 5500 : 4500;
+    const handle = setTimeout(dismissToast, delay);
     return () => clearTimeout(handle);
   }, [toast, dismissToast]);
   const todayLog = state.dailyLogs[todayKey] || createEmptyDailyLog();

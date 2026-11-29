@@ -1,12 +1,18 @@
-﻿import { CalendarRange, Home } from "lucide-react";
+﻿import { CalendarRange, Home, Timer, Wallet } from "lucide-react";
 import "./BottomNav.css";
 
 const TABS = [
   { id: "home", label: "Home", icon: Home },
   { id: "schedule", label: "Kế hoạch", icon: CalendarRange },
+  { id: "train", label: "Rèn luyện", icon: Timer },
+  { id: "vault", label: "Ví & Kho", icon: Wallet },
 ];
 
-export default function BottomNav({ activeTab = "home", onSelectTab }) {
+export default function BottomNav({
+  activeTab = "home",
+  onSelectTab,
+  isTimerRunning = false,
+}) {
   return (
     <nav className="life-bottom-nav" aria-label="Điều hướng chính">
       <div className="life-bottom-nav-frame">
@@ -14,6 +20,7 @@ export default function BottomNav({ activeTab = "home", onSelectTab }) {
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
+            const showDot = tab.id === "train" && isTimerRunning;
             return (
               <button
                 key={tab.id}
@@ -23,9 +30,11 @@ export default function BottomNav({ activeTab = "home", onSelectTab }) {
                 onClick={() => onSelectTab?.(tab.id)}
               >
                 <span className="life-bottom-nav-pill" aria-hidden="true">
-                  <Icon size={20} />
+                  <Icon size={19} />
+                  {showDot && <span className="life-bottom-nav-dot" />}
                 </span>
-                <span>{tab.label}</span>
+                <span className="life-bottom-nav-label">{tab.label}</span>
+                {showDot && <span className="sr-only"> (đang đếm giờ)</span>}
               </button>
             );
           })}

@@ -1,7 +1,19 @@
-import { formatDateKey, getLastNDaysKeys } from "./dateUtils.js";
+import {
+  formatDateKey,
+  getLastNDaysKeys,
+  getLogicalDateKey,
+} from "./dateUtils.js";
 
-export function computeWeeklySummary(state, todayKey) {
+export function computeWeeklySummary(state, todayKey, now = new Date()) {
   const days = new Set(getLastNDaysKeys(7, todayKey));
+  const anchorDate = now instanceof Date ? now : new Date(now);
+  const resetHour = state?.settings?.resetHour ?? 4;
+  const calendarTodayKey =
+    !Number.isNaN(anchorDate.getTime()) &&
+    getLogicalDateKey(anchorDate, resetHour) === todayKey
+      ? formatDateKey(anchorDate)
+      : todayKey;
+  const calendarDays = new Set(getLastNDaysKeys(7, calendarTodayKey));
   const tagMinutes = new Map();
   const tagNames = new Map(
     (state.tags ?? []).map(({ id, name }) => [id, name]),
@@ -11,6 +23,10 @@ export function computeWeeklySummary(state, todayKey) {
   let sleepDays = 0;
   let workoutCount = 0;
   let checkInDays = 0;
+  let energySum = 0;
+  let energyCount = 0;
+  const highlights = [];
+
   for (const day of days) {
     const log = state.dailyLogs[day];
     if (!log) continue;
@@ -26,7 +42,22 @@ export function computeWeeklySummary(state, todayKey) {
     }
     workoutCount += log.workouts?.length ?? 0;
     if (log.checkedInAt) checkInDays++;
+    if (log.reflection) {
+      if (Number.isFinite(log.reflection.energy)) {
+        energySum += log.reflection.energy;
+        energyCount++;
+      }
+      if (log.reflection.highlight?.trim()) {
+        highlights.push({
+          dateKey: day,
+          energy: log.reflection.energy,
+          text: log.reflection.highlight.trim(),
+        });
+      }
+    }
   }
+  highlights.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
   let topFocusTag = null;
   let topMinutes = 0;
   for (const [id, minutes] of tagMinutes) {
@@ -38,7 +69,7 @@ export function computeWeeklySummary(state, todayKey) {
   let weeklyExpense = 0;
   let weeklyIncome = 0;
   for (const entry of state.transactions ?? []) {
-    if (!days.has(entry.dateKey)) continue;
+    if (!calendarDays.has(entry.dateKey)) continue;
     if (entry.type === "expense") weeklyExpense += entry.amount;
     if (entry.type === "income") weeklyIncome += entry.amount;
   }
@@ -46,7 +77,7 @@ export function computeWeeklySummary(state, todayKey) {
     (entry) =>
       entry.completed &&
       entry.completedAt &&
-      days.has(formatDateKey(new Date(entry.completedAt))),
+      calendarDays.has(formatDateKey(new Date(entry.completedAt))),
   ).length;
   return {
     focusMinutes,
@@ -58,5 +89,9 @@ export function computeWeeklySummary(state, todayKey) {
     weeklyBudget: state.settings?.weeklyBudget ?? 500000,
     completedDeadlines,
     checkInDays,
+    avgEnergy: energyCount
+      ? Math.round((energySum / energyCount) * 10) / 10
+      : 0,
+    highlights,
   };
 }

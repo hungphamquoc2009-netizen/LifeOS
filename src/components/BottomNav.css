@@ -7,9 +7,10 @@
   --nav-active-bg: rgb(22 21 27 / 6%);
   --nav-shadow: rgb(22 21 27 / 18%);
   --nav-gradient: linear-gradient(120deg, #7b61ff, #3d8bff 55%, #1fb89a);
+  --nav-dot: #10b981;
   position: fixed;
   z-index: 40;
-  inset: auto 12px max(10px, env(safe-area-inset-bottom, 0px));
+  inset: auto 10px max(10px, env(safe-area-inset-bottom, 0px));
   pointer-events: none;
 }
 
@@ -22,24 +23,25 @@
   --nav-active-bg: rgb(255 255 255 / 6%);
   --nav-shadow: rgb(0 0 0 / 40%);
   --nav-gradient: linear-gradient(120deg, #b7a4ff, #7db4ff 55%, #a5f2d3);
+  --nav-dot: #34d399;
 }
 
 .life-bottom-nav-frame {
   position: relative;
-  width: min(100%, 350px);
-  height: 64px;
+  width: min(100%, 420px);
+  height: 68px;
   margin-inline: auto;
   filter: drop-shadow(0 8px 20px var(--nav-shadow));
 }
 
 .life-bottom-nav-bar {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   height: 100%;
-  padding: 6px;
-  border-radius: 26px;
+  padding: 5px;
+  border-radius: 24px;
   border: 1px solid var(--nav-border);
   background: var(--nav-surface);
   pointer-events: auto;
@@ -47,14 +49,18 @@
 
 .life-bottom-nav-item {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 3px;
+  min-width: 0;
   height: 100%;
-  border-radius: 20px;
+  padding: 4px 2px;
+  border-radius: 18px;
   color: var(--nav-text);
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 700;
+  line-height: 1.15;
   transition:
     color 0.2s ease,
     background-color 0.2s ease,
@@ -71,9 +77,10 @@
 }
 
 .life-bottom-nav-pill {
+  position: relative;
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 38px;
+  height: 30px;
   place-items: center;
   border-radius: 12px;
   transition: transform 0.25s cubic-bezier(0.34, 1.45, 0.64, 1);
@@ -87,6 +94,24 @@
 
 .life-bottom-nav-item:active .life-bottom-nav-pill {
   transform: scale(0.92);
+}
+
+.life-bottom-nav-dot {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--nav-dot);
+  box-shadow: 0 0 0 2px var(--nav-surface);
+}
+
+.life-bottom-nav-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

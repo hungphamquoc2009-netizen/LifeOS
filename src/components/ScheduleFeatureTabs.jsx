@@ -2,7 +2,11 @@
 import { useId, useRef, useState } from "react";
 import "./ScheduleFeatureTabs.css";
 
-export default function ScheduleFeatureTabs({ heading, tabs }) {
+export default function ScheduleFeatureTabs({
+  heading,
+  tabs,
+  tabListLabel = "Chế độ xem",
+}) {
   const id = useId();
   const tabRefs = useRef([]);
   const [active, setActive] = useState(0);
@@ -24,11 +28,7 @@ export default function ScheduleFeatureTabs({ heading, tabs }) {
   return (
     <div className="u213">
       <header className="u213-heading">{heading}</header>
-      <div
-        className="u213-tabs"
-        role="tablist"
-        aria-label="Chế độ xem lịch trình"
-      >
+      <div className="u213-tabs" role="tablist" aria-label={tabListLabel}>
         {tabs.map(({ key, label, icon: Icon }, index) => (
           <button
             key={key}

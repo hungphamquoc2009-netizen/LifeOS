@@ -20,14 +20,34 @@
 
   html,
   body {
+    width: 100%;
+    max-width: 100%;
     background-color: var(--life-bg);
     color: var(--life-ink);
     font-family: "Plus Jakarta Sans", system-ui, sans-serif;
     min-height: 100dvh;
-    overscroll-behavior-y: none;
+    overflow-x: clip;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  #root,
+  main {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  button,
+  [role="button"],
+  a,
+  label {
+    touch-action: manipulation;
   }
 
   button,
@@ -35,11 +55,13 @@
     user-select: none;
     -webkit-user-select: none;
   }
+}
 
-  input,
+@media (max-width: 768px), (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
   textarea,
   select {
-    font-size: 16px;
+    font-size: 16px !important;
   }
 }
 
@@ -82,6 +104,8 @@
   border: 0;
   background: transparent;
   color: inherit;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 .life-dialog::backdrop {
   background: rgb(0 0 0 / 70%);
@@ -105,6 +129,8 @@
 .life-dialog > div > div {
   max-height: 92dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 button[aria-pressed="true"] {
   outline: 2px solid currentColor;

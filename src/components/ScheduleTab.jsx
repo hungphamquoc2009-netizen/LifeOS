@@ -4,15 +4,16 @@ import {
   BarChart3,
   Calendar,
   CalendarPlus,
-  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   Download,
   FileText,
+  Flag,
   MapPin,
   Pencil,
   Plus,
+  Repeat,
   Trash2,
   X,
 } from "lucide-react";
@@ -21,12 +22,15 @@ import {
   diffDaysBetweenKeys,
   parseDateKey,
 } from "../utils/dateUtils.js";
+import { downloadScheduleIcs, getExportablePlans } from "../utils/icsExport.js";
 import {
-  downloadScheduleIcs,
-  getExportableSchedulePlans,
-} from "../utils/icsExport.js";
+  getPlansForDate,
+  isPlanCompletedOn,
+  occursOnDate,
+} from "../utils/scheduleUtils.js";
 import { TIMETABLE_DAYS } from "../utils/seedData.js";
 import Modal from "./Modal.jsx";
+import NeonCheckbox from "./NeonCheckbox.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
 
 const WEEKDAY_SHORT = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
@@ -42,20 +46,37 @@ const shortDateFormat = new Intl.DateTimeFormat("vi-VN", {
 });
 
 const CATEGORIES = {
-  study: {
-    label: "Học tập",
+  study: { label: "Học tập" },
+  work: { label: "Công việc" },
+  personal: { label: "Cá nhân" },
+  health: { label: "Sức khỏe" },
+  other: { label: "Khác" },
+};
+
+const REPEAT_OPTIONS = {
+  none: "Không lặp",
+  weekly: "Hằng tuần",
+  monthly: "Hằng tháng",
+};
+
+const DEADLINE_PRIORITIES = {
+  high: {
+    label: "Cao",
+    rank: 0,
+    badge:
+      "border-rose-500/35 bg-rose-500/15 text-rose-700 dark:text-rose-300",
   },
-  work: {
-    label: "Công việc",
+  medium: {
+    label: "Trung bình",
+    rank: 1,
+    badge:
+      "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300",
   },
-  personal: {
-    label: "Cá nhân",
-  },
-  health: {
-    label: "Sức khỏe",
-  },
-  other: {
-    label: "Khác",
+  low: {
+    label: "Thấp",
+    rank: 2,
+    badge:
+      "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300",
   },
 };
 
@@ -68,23 +89,21 @@ function getWeekDays(anchorKey) {
   return WEEKDAY_SHORT.map((_, offset) => addDaysToKey(monday, offset));
 }
 
-function sortPlansByTime(plans) {
-  return [...plans].sort((a, b) => {
-    if (a.startTime && b.startTime) {
-      return a.startTime.localeCompare(b.startTime);
-    }
-    if (a.startTime) return -1;
-    if (b.startTime) return 1;
-    return a.title.localeCompare(b.title);
-  });
-}
-
 function formatRelativeDay(dateKey, todayKey) {
   const diff = diffDaysBetweenKeys(todayKey, dateKey);
   if (diff === 0) return "Hôm nay";
   if (diff === 1) return "Ngày mai";
   if (diff === -1) return "Hôm qua";
   return fullDateFormat.format(parseDateKey(dateKey));
+}
+
+function findNextOccurrenceDate(plan, todayKey) {
+  if (plan.repeat === "none") return plan.date >= todayKey ? plan.date : null;
+  for (let offset = 0; offset <= 62; offset++) {
+    const candidate = addDaysToKey(todayKey, offset);
+    if (occursOnDate(plan, candidate)) return candidate;
+  }
+  return null;
 }
 
 function findTimetableConflicts(timetable, dateKey, startTime, endTime) {
@@ -112,13 +131,14 @@ function PlanModal({
   const isEditing = Boolean(initialPlan?.id);
   const [draft, setDraft] = useState(() =>
     initialPlan
-      ? { ...initialPlan }
+      ? { repeat: "none", ...initialPlan }
       : {
           title: "",
           date: defaultDate,
           startTime: "",
           endTime: "",
           category: "personal",
+          repeat: "none",
           location: "",
           note: "",
         },
@@ -226,6 +246,22 @@ function PlanModal({
               </label>
             </div>
 
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Lặp lại
+              <select
+                className={inputStyle}
+                name="repeat"
+                value={draft.repeat}
+                onChange={change}
+              >
+                {Object.entries(REPEAT_OPTIONS).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <div className="grid grid-cols-2 gap-2">
               <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
                 Bắt đầu (tùy chọn)
@@ -327,13 +363,182 @@ function PlanModal({
   );
 }
 
-function PlanCard({ plan, onToggle, onEdit, onDelete, animationDelay }) {
+function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
+  const isEditing = Boolean(initialDeadline?.id);
+  const [draft, setDraft] = useState(() =>
+    initialDeadline
+      ? { ...initialDeadline }
+      : {
+          title: "",
+          dueDate: defaultDate,
+          priority: "medium",
+          subject: "",
+          note: "",
+        },
+  );
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  const change = ({ target }) => {
+    setError("");
+    setDraft((prev) => ({ ...prev, [target.name]: target.value }));
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!draft.title.trim()) {
+      setError("Nhập tiêu đề deadline.");
+      return;
+    }
+    if (!draft.dueDate) {
+      setError("Chọn hạn hoàn thành.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    const saved = await onSave(initialDeadline?.id ?? null, draft);
+    setPending(false);
+    if (saved) onClose();
+  };
+
+  return (
+    <Modal
+      label={isEditing ? "Sửa deadline" : "Thêm deadline"}
+      onClose={onClose}
+    >
+      <div className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-200 bg-white p-4 pb-6 text-zinc-900 sm:rounded-3xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold">
+            {isEditing ? "Sửa deadline" : "Thêm deadline mới"}
+          </h2>
+          <button
+            type="button"
+            aria-label="Đóng biểu mẫu deadline"
+            onClick={onClose}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={submit} className="space-y-3">
+          <fieldset className="space-y-3" disabled={pending}>
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Tiêu đề
+              <input
+                className={inputStyle}
+                name="title"
+                placeholder="Ví dụ: Nộp báo cáo, Thi cuối kỳ..."
+                value={draft.title}
+                onChange={change}
+                required
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
+                Hạn nộp
+                <input
+                  className={`${inputStyle} font-mono`}
+                  type="date"
+                  name="dueDate"
+                  value={draft.dueDate}
+                  onChange={change}
+                  required
+                />
+              </label>
+
+              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
+                Độ ưu tiên
+                <select
+                  className={inputStyle}
+                  name="priority"
+                  value={draft.priority}
+                  onChange={change}
+                >
+                  {Object.entries(DEADLINE_PRIORITIES).map(([key, meta]) => (
+                    <option key={key} value={key}>
+                      {meta.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Môn / Nhóm (tùy chọn)
+              <input
+                className={inputStyle}
+                name="subject"
+                placeholder="Toán, Dự án..."
+                value={draft.subject}
+                onChange={change}
+              />
+            </label>
+
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Ghi chú (tùy chọn)
+              <input
+                className={inputStyle}
+                name="note"
+                placeholder="Yêu cầu chi tiết..."
+                value={draft.note}
+                onChange={change}
+              />
+            </label>
+
+            {error && (
+              <p
+                role="alert"
+                className="text-sm text-rose-600 dark:text-rose-300"
+              >
+                {error}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-10 items-center rounded-xl border border-zinc-300 px-3.5 text-sm font-semibold text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="inline-flex min-h-10 items-center rounded-xl bg-violet-600 px-4 text-sm font-bold text-white hover:bg-violet-500 disabled:opacity-60 dark:bg-violet-500"
+              >
+                {isEditing ? "Cập nhật" : "Lưu deadline"}
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+    </Modal>
+  );
+}
+
+function PlanCard({
+  plan,
+  dateKey,
+  onToggle,
+  onEdit,
+  onDelete,
+  animationDelay,
+}) {
   const category = CATEGORIES[plan.category] || CATEGORIES.other;
+  const completed = isPlanCompletedOn(plan, dateKey);
   const timeText = plan.startTime
     ? plan.endTime
       ? `${plan.startTime} – ${plan.endTime}`
       : plan.startTime
     : "Cả ngày";
+  const repeatLabel =
+    plan.repeat === "weekly"
+      ? "Hằng tuần"
+      : plan.repeat === "monthly"
+        ? "Hằng tháng"
+        : "";
 
   return (
     <li
@@ -344,18 +549,13 @@ function PlanCard({ plan, onToggle, onEdit, onDelete, animationDelay }) {
           : { animationDelay: `${animationDelay}s` }
       }
     >
-      <button
-        type="button"
-        role="checkbox"
-        aria-checked={plan.completed}
-        aria-label={`Đánh dấu ${plan.title}`}
-        onClick={() => onToggle(plan.id)}
-        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition-colors ${
-          plan.completed ? "u213-checked" : "u213-control"
-        }`}
-      >
-        <Check className="h-3.5 w-3.5" strokeWidth={3} />
-      </button>
+      <NeonCheckbox
+        variant="button"
+        checked={completed}
+        onChange={() => onToggle(plan.id, dateKey)}
+        label={`Đánh dấu ${plan.title}`}
+        className="mt-0.5"
+      />
 
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -369,11 +569,17 @@ function PlanCard({ plan, onToggle, onEdit, onDelete, animationDelay }) {
           >
             {category.label}
           </span>
+          {repeatLabel && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-violet-400/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+              <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+              {repeatLabel}
+            </span>
+          )}
         </div>
 
         <p
           className={`break-words text-sm font-semibold ${
-            plan.completed ? "u213-muted line-through" : "u213-ink"
+            completed ? "u213-muted line-through" : "u213-ink"
           }`}
         >
           {plan.title}
@@ -442,34 +648,43 @@ function LessonTotal({ total }) {
   );
 }
 
+function formatFocusMinutes(minutes) {
+  const safe = Math.max(0, Math.round(minutes || 0));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m}p`;
+  if (m === 0) return `${h}g`;
+  return `${h}g ${m}p`;
+}
+
 export default function ScheduleTab({
   todayKey,
   plans = [],
+  deadlines = [],
   timetable = {},
+  dailyLogs = {},
   onSavePlan,
   onTogglePlan,
   onDeletePlan,
+  onSaveDeadline,
+  onToggleDeadline,
+  onDeleteDeadline,
+  onCreateSpacedReview,
 }) {
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [modalState, setModalState] = useState(null); // null | { plan: object | null }
+  const [deadlineModalState, setDeadlineModalState] = useState(null); // null | { deadline: object | null }
 
   const weekDays = useMemo(() => getWeekDays(selectedDate), [selectedDate]);
 
-  const plansByDate = useMemo(() => {
-    const map = new Map();
-    for (const plan of plans) {
-      if (!map.has(plan.date)) map.set(plan.date, []);
-      map.get(plan.date).push(plan);
-    }
-    return map;
-  }, [plans]);
-
   const dayPlans = useMemo(
-    () => sortPlansByTime(plansByDate.get(selectedDate) || []),
-    [plansByDate, selectedDate],
+    () => getPlansForDate(plans, selectedDate),
+    [plans, selectedDate],
   );
 
-  const completedCount = dayPlans.filter((plan) => plan.completed).length;
+  const completedCount = dayPlans.filter((plan) =>
+    isPlanCompletedOn(plan, selectedDate),
+  ).length;
 
   const weekdayKey =
     TIMETABLE_DAYS[(parseDateKey(selectedDate).getDay() + 6) % 7];
@@ -481,15 +696,45 @@ export default function ScheduleTab({
     [timetable, weekdayKey],
   );
 
+  const deadlineFocusMinutes = useMemo(() => {
+    const totals = new Map();
+    for (const log of Object.values(dailyLogs || {})) {
+      for (const session of log?.focusSessions || []) {
+        if (!session.deadlineId) continue;
+        totals.set(
+          session.deadlineId,
+          (totals.get(session.deadlineId) ?? 0) + (session.minutes || 0),
+        );
+      }
+    }
+    return totals;
+  }, [dailyLogs]);
+
   const upcomingGroups = useMemo(() => {
-    const dates = [...plansByDate.keys()]
-      .filter((date) => date >= todayKey)
-      .sort((a, b) => a.localeCompare(b));
-    return dates.map((date) => ({
-      date,
-      items: sortPlansByTime(plansByDate.get(date) || []),
-    }));
-  }, [plansByDate, todayKey]);
+    const upcomingDates = new Set();
+    for (const plan of plans) {
+      const nextDate = findNextOccurrenceDate(plan, todayKey);
+      if (nextDate) upcomingDates.add(nextDate);
+    }
+    const sortedDates = [...upcomingDates].sort((a, b) => a.localeCompare(b));
+    return sortedDates
+      .map((date) => ({
+        date,
+        items: getPlansForDate(plans, date),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [plans, todayKey]);
+
+  const sortedDeadlines = useMemo(() => {
+    return [...deadlines].sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      if (a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      const rankA = DEADLINE_PRIORITIES[a.priority]?.rank ?? 1;
+      const rankB = DEADLINE_PRIORITIES[b.priority]?.rank ?? 1;
+      if (rankA !== rankB) return rankA - rankB;
+      return a.title.localeCompare(b.title);
+    });
+  }, [deadlines]);
 
   const weekLessonCounts = TIMETABLE_DAYS.map(
     (day) => timetable[day]?.length ?? 0,
@@ -503,7 +748,7 @@ export default function ScheduleTab({
     (sum, group) => sum + group.items.length,
     0,
   );
-  const exportableCount = getExportableSchedulePlans(plans).length;
+  const exportableCount = getExportablePlans(plans).length;
 
   const dayContent = (
     <>
@@ -559,7 +804,7 @@ export default function ScheduleTab({
             const dateObj = parseDateKey(dayKey);
             const isSelected = dayKey === selectedDate;
             const isToday = dayKey === todayKey;
-            const count = plansByDate.get(dayKey)?.length ?? 0;
+            const count = getPlansForDate(plans, dayKey).length;
             return (
               <button
                 key={dayKey}
@@ -622,6 +867,7 @@ export default function ScheduleTab({
               <PlanCard
                 key={plan.id}
                 plan={plan}
+                dateKey={selectedDate}
                 onToggle={onTogglePlan}
                 onEdit={(item) => setModalState({ plan: item })}
                 onDelete={onDeletePlan}
@@ -637,6 +883,142 @@ export default function ScheduleTab({
         )}
       </section>
     </>
+  );
+
+  const deadlinesContent = (
+    <section
+      aria-label="Danh sách bài tập và deadline"
+      className="u213-section space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold u213-muted">
+          {deadlines.filter((item) => !item.completed).length} việc chưa hoàn
+          thành
+        </p>
+        <button
+          type="button"
+          onClick={() => setDeadlineModalState({ deadline: null })}
+          className="u213-control inline-flex min-h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          Thêm deadline
+        </button>
+      </div>
+
+      {sortedDeadlines.length ? (
+        <ul className="space-y-2">
+          {sortedDeadlines.map((item) => {
+            const diff = diffDaysBetweenKeys(todayKey, item.dueDate);
+            const priorityMeta =
+              DEADLINE_PRIORITIES[item.priority] || DEADLINE_PRIORITIES.medium;
+            const statusText = item.completed
+              ? "Đã hoàn thành"
+              : diff < 0
+                ? `Quá hạn ${-diff} ngày`
+                : diff === 0
+                  ? "Hôm nay"
+                  : `Còn ${diff} ngày`;
+
+            return (
+              <li
+                key={item.id}
+                className="u213-row flex items-start gap-3 rounded-2xl border p-3"
+              >
+                <NeonCheckbox
+                  variant="button"
+                  checked={item.completed}
+                  onChange={() => onToggleDeadline?.(item.id)}
+                  label={`Đánh dấu ${item.title}`}
+                  className="mt-0.5"
+                />
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${priorityMeta.badge}`}
+                    >
+                      {priorityMeta.label}
+                    </span>
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        !item.completed && diff < 0
+                          ? "text-rose-600 dark:text-rose-300"
+                          : "u213-muted"
+                      }`}
+                    >
+                      {shortDateFormat.format(parseDateKey(item.dueDate))} ·{" "}
+                      {statusText}
+                    </span>
+                  </div>
+
+                  <p
+                    className={`break-words text-sm font-semibold ${
+                      item.completed ? "u213-muted line-through" : "u213-ink"
+                    }`}
+                  >
+                    {item.title}
+                  </p>
+
+                  {item.subject && (
+                    <p className="text-xs font-medium u213-muted">
+                      Môn/Nhóm: {item.subject}
+                    </p>
+                  )}
+
+                  {item.note && (
+                    <p className="break-words text-xs u213-muted">{item.note}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {(deadlineFocusMinutes.get(item.id) || 0) > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-violet-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                        <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                        Đã học {formatFocusMinutes(deadlineFocusMinutes.get(item.id))}
+                      </span>
+                    )}
+                    {!item.completed && onCreateSpacedReview && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCreateSpacedReview(item.title, todayKey, "study")
+                        }
+                        className="u213-control inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300"
+                      >
+                        <Repeat className="h-2.5 w-2.5" aria-hidden="true" />
+                        Ôn 1-3-7-14
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Sửa ${item.title}`}
+                    onClick={() => setDeadlineModalState({ deadline: item })}
+                    className="u213-control inline-flex h-8 w-8 items-center justify-center rounded-xl"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Xóa ${item.title}`}
+                    onClick={() => onDeleteDeadline?.(item.id)}
+                    className="u213-control u213-delete inline-flex h-8 w-8 items-center justify-center rounded-xl"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className="rounded-2xl border border-dashed u213-divider p-6 text-center">
+          <p className="text-sm u213-muted">Chưa có deadline nào.</p>
+        </div>
+      )}
+    </section>
   );
 
   const timetableContent = (
@@ -740,9 +1122,10 @@ export default function ScheduleTab({
             <ul className="space-y-2">
               {group.items.map((plan, index) => (
                 <PlanCard
-                  key={plan.id}
+                  key={`${plan.id}-${group.date}`}
                   animationDelay={0.1 + Math.min(index, 6) * 0.12}
                   plan={plan}
+                  dateKey={group.date}
                   onToggle={onTogglePlan}
                   onEdit={(item) => setModalState({ plan: item })}
                   onDelete={onDeletePlan}
@@ -762,6 +1145,7 @@ export default function ScheduleTab({
   return (
     <div className="px-4 pb-6 pt-4">
       <ScheduleFeatureTabs
+        tabListLabel="Chế độ xem lịch trình"
         heading={
           <>
             <h1 className="u213-title">Kế hoạch &amp; Lịch trình</h1>
@@ -783,6 +1167,12 @@ export default function ScheduleTab({
             content: dayContent,
           },
           {
+            key: "deadlines",
+            label: "Deadline",
+            icon: Flag,
+            content: deadlinesContent,
+          },
+          {
             key: "upcoming",
             label: `Sắp tới (${upcomingCount})`,
             icon: FileText,
@@ -790,7 +1180,7 @@ export default function ScheduleTab({
           },
           {
             key: "timetable",
-            label: "Thời khóa biểu",
+            label: "TKB",
             icon: BarChart3,
             content: timetableContent,
           },
@@ -803,6 +1193,14 @@ export default function ScheduleTab({
           timetable={timetable}
           onSave={onSavePlan}
           onClose={() => setModalState(null)}
+        />
+      )}
+      {deadlineModalState && (
+        <DeadlineModal
+          initialDeadline={deadlineModalState.deadline}
+          defaultDate={selectedDate}
+          onSave={onSaveDeadline}
+          onClose={() => setDeadlineModalState(null)}
         />
       )}
     </div>

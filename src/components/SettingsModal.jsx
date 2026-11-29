@@ -1,11 +1,13 @@
 import Modal from "./Modal.jsx";
-import { isWaterGoal, parseBackup } from "../store/schema.js";
+import { isPositiveInteger, parseBackup } from "../store/schema.js";
 import { formatDateKey, getLogicalDateKey } from "../utils/dateUtils.js";
+import { DEFAULT_THEME } from "../utils/seedData.js";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Download,
   FileJson,
+  Lock,
   Monitor,
   Moon,
   Settings,
@@ -13,6 +15,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { hashVaultPin, isValidPin, verifyVaultPin } from "../utils/pinHash.js";
 
 const THEME_OPTIONS = [
   { value: "dark", label: "Tối", icon: Moon },
@@ -20,13 +23,13 @@ const THEME_OPTIONS = [
   { value: "system", label: "Theo máy", icon: Monitor },
 ];
 
-function WaterGoalSetting({ goal, onSave }) {
-  const [value, setValue] = useState(String(goal));
+function WeeklyBudgetSetting({ budget, onSave }) {
+  const [value, setValue] = useState(String(budget));
   const [saving, setSaving] = useState(false);
   const number = Number(value);
   const save = async (event) => {
     event.preventDefault();
-    if (!isWaterGoal(number) || number === goal) return;
+    if (!isPositiveInteger(number) || number === budget) return;
     setSaving(true);
     try {
       await onSave(number);
@@ -37,9 +40,10 @@ function WaterGoalSetting({ goal, onSave }) {
   return (
     <form onSubmit={save} className="flex items-end gap-2">
       <label className="min-w-0 flex-1 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-        Mục tiêu nước (cốc/ngày)
+        Ngân sách tuần (VNĐ)
         <input
           type="number"
+          name="weeklyBudget"
           min="1"
           step="1"
           required
@@ -51,10 +55,10 @@ function WaterGoalSetting({ goal, onSave }) {
       </label>
       <button
         type="submit"
-        disabled={saving || !isWaterGoal(number) || number === goal}
-        className="min-h-11 rounded-xl border border-zinc-300 px-3 text-sm font-semibold text-sky-700 disabled:opacity-50 dark:border-[#3f3f46] dark:text-sky-200"
+        disabled={saving || !isPositiveInteger(number) || number === budget}
+        className="min-h-11 rounded-xl border border-zinc-300 px-3 text-sm font-semibold text-emerald-700 disabled:opacity-50 dark:border-[#3f3f46] dark:text-emerald-300"
       >
-        Lưu mục tiêu nước
+        Lưu ngân sách
       </button>
     </form>
   );
@@ -68,23 +72,34 @@ export default function SettingsModal({
   onUpdateName,
   onUpdateSettings,
   onExportData,
+  onMarkBackupExported,
   onImportData,
   onResetAllData,
 }) {
   const [name, setName] = useState(profile?.name || "");
   const [confirmReset, setConfirmReset] = useState(false);
   const [fileError, setFileError] = useState("");
+  const [pinMode, setPinMode] = useState(null); // null | "set" | "change" | "remove"
+  const [currentPin, setCurrentPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+  const [pinError, setPinError] = useState("");
   const fileRef = useRef(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setName(profile?.name || "");
     setConfirmReset(false);
+    setPinMode(null);
+    setCurrentPin("");
+    setNewPin("");
+    setConfirmPin("");
+    setPinError("");
   }, [isOpen, profile?.name]);
 
   if (!isOpen) return null;
 
-  const currentTheme = settings.theme || "dark";
+  const currentTheme = settings.theme || DEFAULT_THEME;
 
   const saveName = () => {
     const trimmed = name.trim();
@@ -103,6 +118,42 @@ export default function SettingsModal({
     anchor.download = `lifeos-backup-${new Date().toISOString().slice(0, 10)}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
+    await onMarkBackupExported?.();
+  };
+
+  const resetPinForm = () => {
+    setPinMode(null);
+    setCurrentPin("");
+    setNewPin("");
+    setConfirmPin("");
+    setPinError("");
+  };
+
+  const submitPin = async (event) => {
+    event.preventDefault();
+    setPinError("");
+    if (pinMode === "change" || pinMode === "remove") {
+      if (!(await verifyVaultPin(currentPin, settings.vaultPinHash))) {
+        setPinError("Mã PIN hiện tại không đúng.");
+        return;
+      }
+    }
+    if (pinMode === "remove") {
+      const ok = await onUpdateSettings({ vaultPinHash: null });
+      if (ok) resetPinForm();
+      return;
+    }
+    if (!isValidPin(newPin)) {
+      setPinError("Mã PIN phải gồm đúng 4 chữ số.");
+      return;
+    }
+    if (newPin !== confirmPin) {
+      setPinError("Mã PIN xác nhận không khớp.");
+      return;
+    }
+    const vaultPinHash = await hashVaultPin(newPin);
+    const ok = await onUpdateSettings({ vaultPinHash });
+    if (ok) resetPinForm();
   };
 
   const readImport = async (event) => {
@@ -230,10 +281,10 @@ export default function SettingsModal({
             </span>
           </label>
 
-          <WaterGoalSetting
-            key={settings.waterGoal}
-            goal={settings.waterGoal}
-            onSave={(waterGoal) => onUpdateSettings({ waterGoal })}
+          <WeeklyBudgetSetting
+            key={settings.weeklyBudget ?? 500000}
+            budget={settings.weeklyBudget ?? 500000}
+            onSave={(weeklyBudget) => onUpdateSettings({ weeklyBudget })}
           />
 
           <div className="flex items-center justify-between rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-[#27272A] dark:bg-[#09090B]">
@@ -265,6 +316,124 @@ export default function SettingsModal({
                 }`}
               />
             </button>
+          </div>
+
+          <div className="space-y-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-[#27272A] dark:bg-[#09090B]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-[#FAFAFA]">
+                <Lock size={15} aria-hidden="true" />
+                Khóa Ví &amp; Kho (PIN 4 số)
+              </span>
+              {!pinMode && (
+                <div className="flex gap-1.5">
+                  {settings.vaultPinHash ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPinMode("change")}
+                        className="rounded-xl border border-zinc-300 px-2.5 py-1 text-xs font-semibold text-zinc-800 dark:border-zinc-700 dark:text-zinc-200"
+                      >
+                        Đổi PIN
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPinMode("remove")}
+                        className="rounded-xl border border-rose-500/40 px-2.5 py-1 text-xs font-semibold text-rose-600 dark:text-rose-300"
+                      >
+                        Gỡ PIN
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPinMode("set")}
+                      className="rounded-xl border border-violet-500/40 bg-violet-500/10 px-2.5 py-1 text-xs font-semibold text-violet-700 dark:text-violet-300"
+                    >
+                      Đặt mã PIN
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {pinMode && (
+              <form onSubmit={submitPin} className="space-y-2 pt-1">
+                {(pinMode === "change" || pinMode === "remove") && (
+                  <label className="block text-xs text-zinc-700 dark:text-zinc-300">
+                    PIN hiện tại (4 số)
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      name="currentPin"
+                      value={currentPin}
+                      onChange={(e) => {
+                        setPinError("");
+                        setCurrentPin(e.target.value.replace(/\D/g, "").slice(0, 4));
+                      }}
+                      className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                      required
+                    />
+                  </label>
+                )}
+                {pinMode !== "remove" && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="min-w-0 text-xs text-zinc-700 dark:text-zinc-300">
+                      PIN mới (4 số)
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        name="newPin"
+                        value={newPin}
+                        onChange={(e) => {
+                          setPinError("");
+                          setNewPin(e.target.value.replace(/\D/g, "").slice(0, 4));
+                        }}
+                        className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                        required
+                      />
+                    </label>
+                    <label className="min-w-0 text-xs text-zinc-700 dark:text-zinc-300">
+                      Xác nhận PIN
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        name="confirmPin"
+                        value={confirmPin}
+                        onChange={(e) => {
+                          setPinError("");
+                          setConfirmPin(e.target.value.replace(/\D/g, "").slice(0, 4));
+                        }}
+                        className="mt-1 w-full rounded-xl border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                        required
+                      />
+                    </label>
+                  </div>
+                )}
+                {pinError && (
+                  <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">
+                    {pinError}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={resetPinForm}
+                    className="rounded-xl border border-zinc-300 px-3 py-1.5 text-xs font-semibold text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white dark:bg-violet-500"
+                  >
+                    {pinMode === "remove" ? "Xác nhận gỡ" : "Lưu PIN"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
 
           <div>

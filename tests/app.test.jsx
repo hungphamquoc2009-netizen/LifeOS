@@ -100,11 +100,13 @@ test("a storage event updates Home without losing an unsubmitted quick note", as
   expect(container.querySelector("h1").textContent).toBe("Tên từ tab khác");
   expect(input.value).toBe("Đang soạn");
 });
-test("the app renders Home and Kế hoạch tabs and Home ends with the timetable", async () => {
+test("the app renders 4 main tabs and Home ends with the timetable", async () => {
   const navButtons = [...container.querySelectorAll("nav button")];
   expect(navButtons.map((button) => button.textContent.trim())).toEqual([
     "Home",
     "Kế hoạch",
+    "Rèn luyện",
+    "Ví & Kho",
   ]);
   expect(navButtons[0].getAttribute("aria-current")).toBe("page");
   expect(container.querySelector("main").id).toBe("home");
@@ -125,6 +127,16 @@ test("the app renders Home and Kế hoạch tabs and Home ends with the timetabl
   expect(navButtons[1].getAttribute("aria-current")).toBe("page");
   expect(container.querySelector("main").id).toBe("schedule");
   expect(container.textContent).toContain("Kế hoạch & Lịch trình");
+
+  await click(navButtons[2]);
+  expect(navButtons[2].getAttribute("aria-current")).toBe("page");
+  expect(container.querySelector("main").id).toBe("train");
+  expect(container.textContent).toContain("Rèn luyện & Tập trung");
+
+  await click(navButtons[3]);
+  expect(navButtons[3].getAttribute("aria-current")).toBe("page");
+  expect(container.querySelector("main").id).toBe("vault");
+  expect(container.textContent).toContain("Ví & Kho lưu trữ");
 });
 
 test("Schedule tab creates, toggles, edits and deletes a schedule plan", async () => {
@@ -293,20 +305,20 @@ test("Home can save and delete a quick note", async () => {
   expect(saved().quickNotes).toEqual([]);
   expect(quick.textContent).not.toContain("Nộp đề cương");
 });
-test("Home records water and uses the goal saved in Settings", async () => {
+test("Home and Settings hide water tracking while keeping supplement tracking", async () => {
+  expect(container.textContent).not.toContain("Nước uống");
+  expect(container.textContent).not.toContain("+1 cốc");
   await click(container.querySelector('button[aria-label="Mở cài đặt"]'));
   const dialog = container.querySelector('dialog[aria-label="Cài đặt"]');
-  await setInput(dialog.querySelector('input[type="number"]'), "1");
-  await click(dialog.querySelector('button[type="submit"]'));
-  expect(saved().settings.waterGoal).toBe(1);
+  expect(dialog.textContent).not.toContain("Mục tiêu nước");
   await click(dialog.querySelector('button[aria-label="Đóng"]'));
   await click(
-    [...container.querySelectorAll("button")].find(
-      (button) => button.textContent.trim() === "+1 cốc",
+    [...container.querySelectorAll("summary")].find((el) =>
+      el.textContent.includes("Vi chất"),
     ),
   );
-  expect(container.textContent).toContain("Đã đạt mục tiêu nước!");
-  expect(saved().stats.STR).toBe(10);
+  expect(container.textContent).toContain("Trưa");
+  expect(container.textContent).toContain("Tối");
 });
 test("the milestone calendar selects and saves a deadline across months with the keyboard", async () => {
   await unmountApp();
@@ -685,7 +697,7 @@ test("restoring a valid file requires confirmation and a malformed file keeps cu
   confirm.mockReturnValue(true);
   await choose(restored);
   expect(saved().profile.name).toBe("Khôi phục");
-  expect(saved().settings.theme).toBe("dark");
+  expect(saved().settings.theme).toBe("light");
   expect(saved().countdowns[0].createdAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 });
 
@@ -759,10 +771,11 @@ test("ScheduleFeatureTabs never auto-advances after 5 seconds and supports keybo
       new KeyboardEvent("keydown", { key: "End", bubbles: true }),
     );
   });
-  expect(tabs[2].getAttribute("aria-selected")).toBe("true");
+  const lastTab = tabs.at(-1);
+  expect(lastTab.getAttribute("aria-selected")).toBe("true");
 
   await act(async () => {
-    tabs[2].dispatchEvent(
+    lastTab.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
     );
   });
@@ -812,6 +825,12 @@ test("SmartHints warns about rain during unfinished schedule plans and Home conv
         },
       ],
     },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: { id: "rainy-plan-export", type: "markBackupExported", args: [] },
   });
   await renderApp();
 
@@ -940,5 +959,643 @@ test("Settings theme switcher updates html class and data-theme, including syste
   expect(saved().settings.theme).toBe("dark");
   expect(document.documentElement.classList.contains("dark")).toBe(true);
   expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+  await setInput(
+    dialog.querySelector('input[name="weeklyBudget"]'),
+    "750000",
+  );
+  await click(
+    [...dialog.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Lưu ngân sách",
+    ),
+  );
+  expect(saved().settings.weeklyBudget).toBe(750000);
   await click(dialog.querySelector('button[aria-label="Đóng"]'));
+});
+
+test("Schedule tab supports recurring plans and Deadline management", async () => {
+  const navSchedule = [...container.querySelectorAll("nav button")].find(
+    (b) => b.textContent.trim() === "Kế hoạch",
+  );
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+  const field = (selector) => container.querySelector(`dialog ${selector}`);
+
+  await click(navSchedule);
+  await click(button("Thêm kế hoạch"));
+  await setInput(field('input[name="title"]'), "Họp tuần");
+  await act(async () => {
+    const select = field('select[name="repeat"]');
+    select.value = "weekly";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click(button("Lưu kế hoạch"));
+
+  expect(saved().schedulePlans[0].repeat).toBe("weekly");
+  expect(container.textContent).toContain("Hằng tuần");
+  await click(
+    container.querySelector('button[aria-label="Đánh dấu Họp tuần"]'),
+  );
+  expect(saved().schedulePlans[0].completedDates).toHaveLength(1);
+  expect(saved().schedulePlans[0].completed).toBe(false);
+
+  await click(button("Deadline"));
+  await click(button("Thêm deadline"));
+  await setInput(field('input[name="title"]'), "Nộp đồ án");
+  await act(async () => {
+    const select = field('select[name="priority"]');
+    select.value = "high";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click(button("Lưu deadline"));
+
+  expect(saved().deadlines).toHaveLength(1);
+  expect(saved().deadlines[0].priority).toBe("high");
+  expect(container.textContent).toContain("Nộp đồ án");
+  await click(
+    container.querySelector('button[aria-label="Đánh dấu Nộp đồ án"]'),
+  );
+  expect(saved().deadlines[0].completed).toBe(true);
+});
+
+test("Train tab controls focus timer, sleep, workouts and weekly summary", async () => {
+  const navTrain = [...container.querySelectorAll("nav button")].find((b) =>
+    b.textContent.includes("Rèn luyện"),
+  );
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+
+  await click(navTrain);
+  await click(button("Bắt đầu"));
+  expect(saved().timer.status).toBe("running");
+  expect(navTrain.querySelector(".life-bottom-nav-dot")).not.toBeNull();
+
+  await click(button("Tạm dừng"));
+  expect(saved().timer.status).toBe("paused");
+
+  await click(button("Hoàn thành sớm"));
+  expect(container.querySelector("dialog").textContent).toContain(
+    "Chưa đủ 5 phút",
+  );
+  await click(button("Hủy phiên"));
+  expect(saved().timer.status).toBe("idle");
+
+  await click(button("Ngủ & Tập"));
+  await click(button("Bắt đầu đi ngủ"));
+  expect(saved().profile.sleepingSince).toBeTruthy();
+  await click(button("Thức dậy"));
+  expect(saved().profile.sleepingSince).toBeNull();
+
+  await setInput(
+    container.querySelector('input[aria-label="Tên bài tập"]'),
+    "Kéo xà",
+  );
+  await setInput(container.querySelector('input[aria-label="Số lượng"]'), "12");
+  await click(
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Ghi",
+    ),
+  );
+  expect(saved().dailyLogs[getLogicalDateKey()].workouts).toHaveLength(1);
+  expect(container.textContent).toContain("Kéo xà");
+
+  await click(button("Tổng kết"));
+  expect(container.textContent).toContain("Tổng kết 7 ngày gần nhất");
+  expect(container.textContent).toContain("1 buổi");
+});
+
+test("FocusDynamicIsland stays hidden on TrainTab and appears at top when switching tabs with active timer or sleep", async () => {
+  const navButton = (label) =>
+    [...container.querySelectorAll("nav button")].find((b) =>
+      b.textContent.includes(label),
+    );
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+
+  expect(container.querySelector(".u459")).toBeNull();
+
+  await click(navButton("Rèn luyện"));
+  expect(container.querySelector(".u459")).toBeNull();
+  await click(button("Bắt đầu"));
+  expect(saved().timer.status).toBe("running");
+  expect(container.querySelector(".u459")).toBeNull();
+
+  await click(navButton("Home"));
+  const tap = () => container.querySelector(".u459-tap");
+  const island = () => container.querySelector(".u459-i");
+  const activeLayer = () =>
+    container.querySelector(".u459-v.is-on").dataset.v;
+
+  expect(container.querySelector(".u459")).not.toBeNull();
+  expect(tap().getAttribute("aria-expanded")).toBe("false");
+  expect(activeLayer()).toBe("tc");
+
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent("lifeos:sw-update", { detail: { worker: {} } }),
+    );
+  });
+  const updateBanner = container.querySelector('[aria-label="Cập nhật ứng dụng"]');
+  const contentWrapper = container.querySelector("main").parentElement;
+  expect(contentWrapper.contains(updateBanner)).toBe(true);
+  expect(contentWrapper.className).toContain(
+    "pt-[calc(3.25rem+env(safe-area-inset-top,0px))]",
+  );
+
+  await click(tap());
+  expect(tap().getAttribute("aria-expanded")).toBe("true");
+  expect(activeLayer()).toBe("te");
+
+  await act(async () => {
+    tap().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  expect(tap().getAttribute("aria-expanded")).toBe("false");
+  expect(activeLayer()).toBe("tc");
+
+  await act(async () => {
+    tap().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+  });
+  expect(activeLayer()).toBe("mc");
+
+  await act(async () => {
+    island().dispatchEvent(
+      Object.assign(new Event("pointerdown", { bubbles: true }), {
+        button: 0,
+        clientX: 220,
+        pointerId: 1,
+      }),
+    );
+    island().dispatchEvent(
+      Object.assign(new Event("pointermove", { bubbles: true }), {
+        clientX: 120,
+        pointerId: 1,
+      }),
+    );
+    island().dispatchEvent(
+      Object.assign(new Event("pointerup", { bubbles: true }), {
+        pointerId: 1,
+      }),
+    );
+    await settle();
+  });
+  expect(activeLayer()).toBe("cc");
+
+  await click(tap());
+  expect(activeLayer()).toBe("ce");
+  await click(
+    container.querySelector(
+      '.u459-v[data-v="ce"] button[aria-label="Đi ngủ ngay"]',
+    ),
+  );
+  expect(saved().profile.sleepingSince).toBeTruthy();
+  expect(activeLayer()).toBe("oe");
+
+  await act(async () => {
+    tap().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+  });
+  expect(activeLayer()).toBe("tc");
+  await click(tap());
+  expect(activeLayer()).toBe("te");
+
+  await click(
+    container.querySelector('.u459-v[data-v="te"] button[aria-label="Tạm dừng"]'),
+  );
+  expect(saved().timer.status).toBe("paused");
+
+  await click(
+    container.querySelector(
+      '.u459-v[data-v="te"] button[aria-label="Hoàn thành sớm"]',
+    ),
+  );
+  expect(container.querySelector("dialog").textContent).toContain(
+    "Chưa đủ 5 phút",
+  );
+  await click(button("Hủy phiên"));
+  expect(saved().timer.status).toBe("idle");
+
+  await act(async () => {
+    tap().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+  });
+  expect(activeLayer()).toBe("oc");
+  await click(tap());
+  await click(
+    container.querySelector(
+      '.u459-v[data-v="oe"] button[aria-label="Thức dậy ngay"]',
+    ),
+  );
+  expect(saved().profile.sleepingSince).toBeNull();
+  expect(container.querySelector(".u459")).toBeNull();
+});
+
+test("Vault tab and Home quick actions manage finance, chores, birthdays, notes and SmartHints", async () => {
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+  const navButton = (label) =>
+    [...container.querySelectorAll("nav button")].find((b) =>
+      b.textContent.includes(label),
+    );
+
+  await click(
+    [...container.querySelectorAll('section[aria-label="Thao tác nhanh"] button')].find(
+      (b) => b.textContent.includes("Chi tiêu"),
+    ),
+  );
+  expect(
+    container.querySelector('dialog input[name="title"]').getAttribute("placeholder"),
+  ).toBe("Gửi xe, tài liệu, đi chơi...");
+  await setInput(container.querySelector('dialog input[name="amount"]'), "45000");
+  await setInput(container.querySelector('dialog input[name="title"]'), "Cà phê");
+  await click(button("Lưu khoản"));
+  expect(saved().transactions).toHaveLength(1);
+
+  await click(navButton("Ví & Kho"));
+  expect(container.textContent).toContain("Cà phê");
+  await click(button("Ghi thu/chi"));
+  expect(
+    container.querySelector('dialog input[name="title"]').getAttribute("placeholder"),
+  ).toBe("Gửi xe, tài liệu, đi chơi...");
+  await click(container.querySelector('dialog button[aria-label="Đóng biểu mẫu thu chi"]'));
+
+  await click(button("Thêm khoản"));
+  expect(
+    container.querySelector('dialog input[name="note"]').getAttribute("placeholder"),
+  ).toBe("Vé xe, mua đồ, ứng hộ...");
+  await setInput(container.querySelector('dialog input[name="person"]'), "Minh");
+  await setInput(container.querySelector('dialog input[name="amount"]'), "100000");
+  await click(
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === "Lưu",
+    ),
+  );
+  expect(saved().debts).toHaveLength(1);
+  const settleBtn = button("Đã trả");
+  expect(settleBtn.getAttribute("aria-pressed")).toBe("false");
+  await click(settleBtn);
+  expect(saved().debts[0].settled).toBe(true);
+  const undoDebtBtn = button("Hoàn tác");
+  expect(undoDebtBtn.getAttribute("aria-pressed")).toBe("true");
+  await click(undoDebtBtn);
+  expect(saved().debts[0].settled).toBe(false);
+  expect(button("Đã trả").getAttribute("aria-pressed")).toBe("false");
+  await click(button("Đã trả"));
+  expect(saved().debts[0].settled).toBe(true);
+
+  await click(button("Định kỳ"));
+  await click(button("Thêm việc"));
+  await setInput(container.querySelector('dialog input[name="title"]'), "Thay ga");
+  await click(
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === "Lưu",
+    ),
+  );
+  expect(saved().recurringChores).toHaveLength(1);
+
+  await click(button("Thêm sinh nhật"));
+  const today = new Date();
+  await setInput(container.querySelector('dialog input[name="name"]'), "Lan");
+  await setInput(
+    container.querySelector('dialog input[name="day"]'),
+    String(today.getDate()),
+  );
+  await setInput(
+    container.querySelector('dialog input[name="month"]'),
+    String(today.getMonth() + 1),
+  );
+  await click(
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === "Lưu",
+    ),
+  );
+  expect(saved().birthdays).toHaveLength(1);
+
+  await click(button("Kho lưu trữ"));
+  await click(button("Thêm ghi chú"));
+  await setInput(
+    container.querySelector('dialog input[name="title"]'),
+    "Sách Clean Code",
+  );
+  await setInput(
+    container.querySelector('dialog textarea[name="content"]'),
+    "Đọc chương 3",
+  );
+  await click(
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === "Lưu",
+    ),
+  );
+  expect(saved().vaultNotes).toHaveLength(1);
+  await setInput(
+    container.querySelector('input[aria-label="Tìm kiếm trong kho lưu trữ"]'),
+    "Clean",
+  );
+  expect(container.textContent).toContain("Sách Clean Code");
+
+  await click(navButton("Home"));
+  const hint = container.querySelector('aside[aria-label="Nhắc việc"]');
+  expect(hint.textContent).toContain("Hôm nay là sinh nhật Lan!");
+  expect(hint.textContent).toContain("Thay ga");
+  await click(
+    hint.querySelector('button[aria-label="Đánh dấu xong Thay ga"]'),
+  );
+  expect(saved().recurringChores[0].lastDoneDate).toBeTruthy();
+});
+
+test("NeonCheckbox animates and toggles across button and form checkboxes", async () => {
+  const navButton = (label) =>
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+
+  await click(
+    [...container.querySelectorAll("summary")].find((el) =>
+      el.textContent.includes("Vi chất"),
+    ),
+  );
+  const noonCb = container.querySelector(".u056-cb .u056-input");
+  expect(noonCb).not.toBeNull();
+  const wrapper = noonCb.closest(".u056-cb");
+  expect(wrapper.querySelectorAll(".u056-particles span")).toHaveLength(12);
+  expect(wrapper.querySelectorAll(".u056-ring")).toHaveLength(3);
+  expect(wrapper.querySelectorAll(".u056-sparks span")).toHaveLength(4);
+  expect(wrapper.querySelectorAll(".u056-borders span")).toHaveLength(4);
+  expect(wrapper.classList.contains("is-burst")).toBe(false);
+  await click(noonCb);
+  expect(noonCb.checked).toBe(true);
+  expect(wrapper.classList.contains("is-burst")).toBe(true);
+
+  await click(button("Quản lý cột mốc"));
+  await click(button("Thêm cột mốc"));
+  const pinInput = container.querySelector("dialog .u056-cb .u056-input");
+  expect(pinInput).not.toBeNull();
+  expect(pinInput.checked).toBe(true);
+  expect(pinInput.closest(".u056-cb").classList.contains("is-burst")).toBe(false);
+  await click(pinInput);
+  expect(pinInput.checked).toBe(false);
+  await click(container.querySelector('dialog button[aria-label="Đóng cột mốc"]'));
+
+  await click(navButton("Kế hoạch"));
+  await click(button("Thêm kế hoạch"));
+  await setInput(
+    container.querySelector('dialog input[name="title"]'),
+    "Chạy bộ chiều",
+  );
+  await click(button("Lưu kế hoạch"));
+
+  const planTick = container.querySelector(
+    'button.u056-cb[aria-label="Đánh dấu Chạy bộ chiều"]',
+  );
+  expect(planTick).not.toBeNull();
+  expect(planTick.getAttribute("aria-checked")).toBe("false");
+  expect(planTick.classList.contains("is-burst")).toBe(false);
+  await click(planTick);
+  expect(planTick.getAttribute("aria-checked")).toBe("true");
+  expect(planTick.classList.contains("is-burst")).toBe(true);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  });
+  expect(planTick.classList.contains("is-burst")).toBe(false);
+});
+
+test("Home header defaults to light theme and toggles dark/light via compact ThemeSwitch", async () => {
+  expect(saved().settings.theme).toBe("light");
+  expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+  expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+  const header = container.querySelector("main header");
+  const toggle = header.querySelector(".u082-switch .u082-checkbox");
+  const settingsBtn = header.querySelector('button[aria-label="Mở cài đặt"]');
+  expect(toggle).not.toBeNull();
+  expect(settingsBtn).not.toBeNull();
+  expect(toggle.checked).toBe(false);
+
+  await click(toggle);
+  expect(toggle.checked).toBe(true);
+  expect(saved().settings.theme).toBe("dark");
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+  await click(toggle);
+  expect(toggle.checked).toBe(false);
+  expect(saved().settings.theme).toBe("light");
+  expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+  expect(document.documentElement.classList.contains("dark")).toBe(false);
+});
+
+test("Vault tab asks for budget amount and period on first visit and allows editing later", async () => {
+  const navButton = (label) =>
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+
+  await click(navButton("Ví & Kho"));
+  const onboarding = () =>
+    container.querySelector('section[aria-labelledby="budget-onboarding-heading"]');
+  expect(onboarding()).not.toBeNull();
+  expect(onboarding().textContent).toContain("Bạn có ngân sách bao nhiêu?");
+  expect(onboarding().textContent).toContain("Dùng trong bao nhiêu ngày?");
+
+  await setInput(
+    onboarding().querySelector('input[name="budgetAmount"]'),
+    "2000000",
+  );
+  await setInput(
+    onboarding().querySelector('input[name="budgetPeriodDays"]'),
+    "30",
+  );
+  await click(
+    [...onboarding().querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Lưu ngân sách"),
+    ),
+  );
+
+  expect(saved().settings.weeklyBudget).toBe(2000000);
+  expect(saved().settings.budgetPeriodDays).toBe(30);
+  expect(saved().settings.budgetConfigured).toBe(true);
+  expect(onboarding()).toBeNull();
+  expect(container.textContent).toContain("Chi tiêu 30 ngày");
+  expect(container.textContent).toContain("2.000.000₫");
+
+  await click(navButton("Home"));
+  await click(navButton("Ví & Kho"));
+  expect(onboarding()).toBeNull();
+
+  await click(container.querySelector('button[aria-label="Chỉnh ngân sách"]'));
+  const dialog = container.querySelector('dialog[aria-label="Thiết lập ngân sách"]');
+  expect(dialog).not.toBeNull();
+  await click(button("14 ngày"));
+  await click(
+    [...dialog.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Lưu ngân sách"),
+    ),
+  );
+  expect(saved().settings.budgetPeriodDays).toBe(14);
+  expect(container.textContent).toContain("Chi tiêu 14 ngày");
+});
+
+test("Undo Toast, Global Search (Ctrl+K), Vault PIN lock, Stopwatch/ExamLogs/SpacedReview & PrepLists work end-to-end", async () => {
+  const navButton = (label) =>
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes(label),
+    );
+
+  // 1. Create a plan and a deadline, test Spaced Review 1-3-7-14 + Undo Toast
+  await click(navButton("Kế hoạch"));
+  await click(button("Thêm kế hoạch"));
+  await setInput(
+    container.querySelector('dialog input[name="title"]'),
+    "Học React nâng cao",
+  );
+  await click(button("Lưu kế hoạch"));
+  await click(
+    container.querySelector('button[aria-label="Xóa Học React nâng cao"]'),
+  );
+  expect(saved().schedulePlans).toHaveLength(0);
+  await click(button("Hoàn tác"));
+  expect(saved().schedulePlans).toHaveLength(1);
+
+  await click(button("Deadline"));
+  await click(button("Thêm deadline"));
+  await setInput(
+    container.querySelector('dialog input[name="title"]'),
+    "Thi giữa kỳ",
+  );
+  await click(button("Lưu deadline"));
+  await click(button("Ôn 1-3-7-14"));
+  expect(saved().schedulePlans.length).toBe(5);
+
+  // 2. Global Search via Ctrl+K jumps directly to matching tab
+  await act(async () => {
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }),
+    );
+  });
+  const searchDialog = container.querySelector('dialog[aria-label="Tìm kiếm nhanh"]');
+  expect(searchDialog).not.toBeNull();
+  await setInput(
+    searchDialog.querySelector('input[aria-label="Từ khóa tìm kiếm"]'),
+    "thI giua ky",
+  );
+  expect(searchDialog.textContent).toContain("Thi giữa kỳ");
+  await click(
+    [...searchDialog.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Thi giữa kỳ"),
+    ),
+  );
+  expect(container.querySelector("main").id).toBe("schedule");
+
+  // 3. TrainTab: stopwatch + examLogs
+  await click(navButton("Rèn luyện"));
+  await click(button("Bấm giờ"));
+  expect(saved().timer.mode).toBe("stopwatch");
+  await click(button("Mưa"));
+  await click(button("Tắt"));
+
+  await click(button("Luyện đề"));
+  await setInput(
+    container.querySelector('input[aria-label="Môn học luyện đề"]'),
+    "Toán",
+  );
+  await setInput(
+    container.querySelector('input[aria-label="Tên đề thi"]'),
+    "Đề số 1",
+  );
+  await setInput(
+    container.querySelector('input[aria-label="Điểm đạt được"]'),
+    "8.5",
+  );
+  await setInput(
+    container.querySelector('input[aria-label="Lỗi sai cần tránh"]'),
+    "Sai dấu tích phân",
+  );
+  await click(button("Lưu đề"));
+  expect(saved().examLogs).toHaveLength(1);
+  expect(container.textContent).toContain("Sai dấu tích phân");
+
+  // 4. Vault PIN lock from Settings, unlock Vault, test PrepList
+  await click(navButton("Home"));
+  await click(container.querySelector('button[aria-label="Mở cài đặt"]'));
+  await click(button("Đặt mã PIN"));
+  await setInput(
+    container.querySelector('dialog input[name="newPin"]'),
+    "2468",
+  );
+  await setInput(
+    container.querySelector('dialog input[name="confirmPin"]'),
+    "2468",
+  );
+  await click(button("Lưu PIN"));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+  });
+  expect(saved().settings.vaultPinHash).toBeTruthy();
+  await click(container.querySelector('dialog button[aria-label="Đóng"]'));
+
+  await click(navButton("Ví & Kho"));
+  expect(container.textContent).toContain("Ví & Kho đang khóa");
+  await setInput(
+    container.querySelector('input[aria-label="Nhập mã PIN 4 số"]'),
+    "2468",
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+  });
+  expect(container.textContent).toContain("Ví & Kho lưu trữ");
+
+  await click(button("Định kỳ"));
+  await click(button("Thêm checklist"));
+  await setInput(
+    container.querySelector('dialog input[name="prepTitle"]'),
+    "Đi học sáng",
+  );
+  await setInput(
+    container.querySelector('dialog input[aria-label="Mục chuẩn bị 1"]'),
+    "Thẻ sinh viên",
+  );
+  await click(
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === "Lưu",
+    ),
+  );
+  expect(saved().prepLists).toHaveLength(1);
+  expect(container.textContent).toContain("Thẻ sinh viên");
+
+  const lockBtn = container.querySelector('button[aria-label="Khóa Ví và Kho"]');
+  expect(lockBtn).not.toBeNull();
+  await click(lockBtn);
+  expect(container.textContent).toContain("Ví & Kho đang khóa");
+
+  // 5. Backup reminder appears when personal data exists & lastExportedAt is missing, clears on Export
+  await click(navButton("Home"));
+  const hint = container.querySelector('aside[aria-label="Nhắc việc"]');
+  expect(hint.textContent).toContain("sao lưu JSON");
 });

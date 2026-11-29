@@ -13,21 +13,56 @@ import {
 import { notice, warn } from "./feedback.js";
 
 export const validMinutes = (v) => Number.isInteger(v) && v >= 1 && v <= 180;
-export function idleTimer(tagId, plannedMinutes = 25) {
+export const validMode = (v) => v === "countdown" || v === "stopwatch";
+
+export function idleTimer(
+  tagId,
+  plannedMinutes = 25,
+  mode = "countdown",
+  deadlineId = null,
+) {
   return {
     status: "idle",
+    mode: mode === "stopwatch" ? "stopwatch" : "countdown",
     tagId,
     plannedMinutes,
     remainingMs: plannedMinutes * 60000,
     targetEndTime: null,
+    elapsedMs: 0,
+    startedAt: null,
+    deadlineId: deadlineId || null,
   };
 }
+
 export function normalizeTimer(raw, tags) {
   const tagId = tags.find((t) => t.id === raw?.tagId)?.id || tags[0].id;
+  const mode = raw?.mode === "stopwatch" ? "stopwatch" : "countdown";
+  const deadlineId =
+    typeof raw?.deadlineId === "string" && raw.deadlineId.trim()
+      ? raw.deadlineId
+      : null;
   const timer = idleTimer(
     tagId,
     validMinutes(raw?.plannedMinutes) ? raw.plannedMinutes : 25,
+    mode,
+    deadlineId,
   );
+  if (mode === "stopwatch") {
+    const elapsedMs =
+      Number.isFinite(raw?.elapsedMs) && raw.elapsedMs >= 0 ? raw.elapsedMs : 0;
+    if (raw?.status === "paused") {
+      return { ...timer, status: "paused", elapsedMs, startedAt: null };
+    }
+    if (
+      raw?.status === "running" &&
+      Number.isFinite(raw.startedAt) &&
+      raw.startedAt > 0 &&
+      raw.startedAt < 8.64e15
+    ) {
+      return { ...timer, status: "running", elapsedMs, startedAt: raw.startedAt };
+    }
+    return timer;
+  }
   if (raw?.status === "paused" && Number.isFinite(raw.remainingMs)) {
     return {
       ...timer,
@@ -45,10 +80,23 @@ export function normalizeTimer(raw, tags) {
   }
   return timer;
 }
+
 export function remainingAt(timer, now) {
+  if (timer.mode === "stopwatch") return 0;
   return timer.status === "running"
     ? Math.max(0, timer.targetEndTime - now)
     : timer.remainingMs;
+}
+
+export function elapsedAt(timer, now) {
+  if (timer.mode === "stopwatch") {
+    const base = Number.isFinite(timer.elapsedMs) ? timer.elapsedMs : 0;
+    return timer.status === "running" && Number.isFinite(timer.startedAt)
+      ? Math.max(0, base + (now - timer.startedAt))
+      : Math.max(0, base);
+  }
+  const planned = (timer.plannedMinutes || 25) * 60000;
+  return Math.max(0, planned - remainingAt(timer, now));
 }
 
 export function recordFocus(ctx, minutes, complete, at) {
@@ -71,10 +119,11 @@ export function recordFocus(ctx, minutes, complete, at) {
     xp: totalXp,
     coins,
     completedAt: new Date(at).toISOString(),
+    ...(timer.deadlineId ? { deadlineId: timer.deadlineId } : {}),
   });
   award(state, day, tag.stat, totalXp, coins);
   updateQualification(state, day, was);
-  ctx.timer = idleTimer(tag.id, timer.plannedMinutes);
+  ctx.timer = idleTimer(tag.id, timer.plannedMinutes, timer.mode, null);
   ctx.sound = "timer";
   notice(ctx, `Hoàn thành ${minutes} phút tập trung.`);
 }
@@ -82,19 +131,53 @@ export function recordFocus(ctx, minutes, complete, at) {
 export const focusActions = {
   setTimerConfig(ctx, minutes) {
     if (ctx.timer.status === "idle" && validMinutes(minutes))
-      ctx.timer = idleTimer(ctx.timer.tagId, minutes);
+      ctx.timer = idleTimer(
+        ctx.timer.tagId,
+        minutes,
+        ctx.timer.mode,
+        ctx.timer.deadlineId,
+      );
   },
   setTimerTag(ctx, id) {
     if (ctx.timer.status === "idle" && ctx.state.tags.some((t) => t.id === id))
       ctx.timer.tagId = id;
   },
+  setTimerMode(ctx, mode) {
+    if (ctx.timer.status !== "idle" || !validMode(mode)) return;
+    ctx.timer = idleTimer(
+      ctx.timer.tagId,
+      ctx.timer.plannedMinutes,
+      mode,
+      ctx.timer.deadlineId,
+    );
+  },
+  setTimerDeadline(ctx, deadlineId) {
+    if (ctx.timer.status !== "idle") return;
+    if (deadlineId === null || deadlineId === "") {
+      ctx.timer.deadlineId = null;
+      return;
+    }
+    if (
+      ctx.state.deadlines?.some(
+        (item) => item.id === deadlineId && !item.completed,
+      )
+    ) {
+      ctx.timer.deadlineId = deadlineId;
+    }
+  },
   startTimer(ctx, minutes) {
     const t = ctx.timer;
     if (t.status === "running") return;
+    if (t.mode === "stopwatch") {
+      t.startedAt = ctx.now;
+      t.status = "running";
+      ctx.sound = "tick";
+      return;
+    }
     if (t.status === "idle" && minutes !== undefined) {
       if (!validMinutes(minutes))
         return warn(ctx, "Nhập số phút nguyên từ 1 đến 180.");
-      Object.assign(t, idleTimer(t.tagId, minutes));
+      Object.assign(t, idleTimer(t.tagId, minutes, t.mode, t.deadlineId));
     }
     t.targetEndTime = ctx.now + t.remainingMs;
     t.status = "running";
@@ -102,21 +185,31 @@ export const focusActions = {
   },
   pauseTimer(ctx) {
     if (ctx.timer.status !== "running") return;
+    if (ctx.timer.mode === "stopwatch") {
+      ctx.timer.elapsedMs = elapsedAt(ctx.timer, ctx.now);
+      ctx.timer.startedAt = null;
+      ctx.timer.status = "paused";
+      ctx.sound = "tick";
+      return;
+    }
     ctx.timer.remainingMs = remainingAt(ctx.timer, ctx.now);
     Object.assign(ctx.timer, { status: "paused", targetEndTime: null });
     ctx.sound = "tick";
   },
   cancelTimer(ctx) {
-    ctx.timer = idleTimer(ctx.timer.tagId, ctx.timer.plannedMinutes);
+    ctx.timer = idleTimer(
+      ctx.timer.tagId,
+      ctx.timer.plannedMinutes,
+      ctx.timer.mode,
+      ctx.timer.deadlineId,
+    );
     ctx.sound = "tick";
   },
   completeTimerEarly(ctx) {
     if (ctx.timer.status === "idle") return;
-    const minutes = Math.floor(
-      (ctx.timer.plannedMinutes * 60000 - remainingAt(ctx.timer, ctx.now)) / 60000,
-    );
+    const minutes = Math.floor(elapsedAt(ctx.timer, ctx.now) / 60000);
     if (minutes < MIN_EARLY_COMPLETE_MINUTES)
-      return warn(ctx, "Chưa đủ 5 phút để nhận thưởng.");
-    recordFocus(ctx, minutes, false, ctx.now);
+      return warn(ctx, "Chưa đủ 5 phút để lưu phiên tập trung.");
+    recordFocus(ctx, minutes, ctx.timer.mode === "stopwatch", ctx.now);
   },
 };

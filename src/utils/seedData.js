@@ -130,10 +130,13 @@ export function createEmptyDailyLog() {
     waterRewarded: false,
     supplements: { noon: false, evening: false },
     bedtimeChecklist: { phone: false, bag: false, alarm: false },
+    reflection: null,
     xpEarned: 0,
     coinsEarned: 0,
   };
 }
+
+export const DEFAULT_THEME = "light";
 
 export function createInitialState(todayKey) {
   return {
@@ -155,12 +158,16 @@ export function createInitialState(todayKey) {
       DIS: 0,
     },
     settings: {
-      theme: "dark",
+      theme: DEFAULT_THEME,
       resetHour: 4,
       soundEnabled: true,
       minimumViableMode: false,
       waterGoal: 8,
       weeklyBudget: 500000,
+      budgetPeriodDays: 7,
+      budgetConfigured: false,
+      lastExportedAt: null,
+      vaultPinHash: null,
     },
     tags: DEFAULT_TAGS,
     habits: DEFAULT_HABITS,
@@ -177,6 +184,8 @@ export function createInitialState(todayKey) {
     recurringChores: [],
     birthdays: [],
     vaultNotes: [],
+    examLogs: [],
+    prepLists: [],
     timetable: createDefaultTimetable(),
     dailyLogs: {
       [todayKey]: createEmptyDailyLog(),

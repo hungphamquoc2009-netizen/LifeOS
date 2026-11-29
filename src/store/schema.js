@@ -14,8 +14,12 @@ const number = (v) => Number.isSafeInteger(v) && v >= 0;
 const string = (v) => typeof v === "string";
 export const nonBlankText = (v) => string(v) && Boolean(v.trim());
 export const isPositiveInteger = (v) => number(v) && v > 0;
+export const isBudgetPeriodDays = (v) => isPositiveInteger(v) && v <= 3650;
 export const isWaterGoal = isPositiveInteger;
 export const isTheme = (v) => ["dark", "light", "system"].includes(v);
+export const isHexHash = (v) => string(v) && /^[a-f0-9]{16,128}$/i.test(v);
+const isScoreNumber = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const isPositiveScore = (v) => typeof v === "number" && Number.isFinite(v) && v > 0;
 const id = (v) =>
   string(v) && v.trim() && !(v in Object.prototype) && v !== "prototype";
 const dateTime = (v) => string(v) && Number.isFinite(Date.parse(v));
@@ -241,7 +245,32 @@ export const entrySchemas = {
       updatedAt: timestamp,
     },
   },
+  examLogs: {
+    defaults: { mistakeNote: "" },
+    fields: {
+      subject: nonBlankText,
+      title: nonBlankText,
+      score: isScoreNumber,
+      maxScore: isPositiveScore,
+      dateKey: day,
+      mistakeNote: string,
+    },
+    validate: (item) => item.score <= item.maxScore,
+  },
 };
+
+export function normalizePrepLists(value, label = "prepLists") {
+  const lists = rows(value, { title: nonBlankText }, label);
+  return lists.map((list, i) => {
+    const items = rows(
+      list.items,
+      { text: nonBlankText, done: bool },
+      `${label}[${i}].items`,
+      { done: false },
+    );
+    return { ...list, items };
+  });
+}
 
 function normalizeEntries(name, value, label = name) {
   const schema = entrySchemas[name];
@@ -309,6 +338,16 @@ function normalizeLog(value, key) {
       },
       key + ".review",
     );
+  if (log.reflection !== null)
+    fields(
+      log.reflection,
+      {
+        energy: (v) => number(v) && v >= 1 && v <= 5,
+        highlight: string,
+        savedAt: timestamp,
+      },
+      key + ".reflection",
+    );
   for (const keyName of ["habitAwards", "taskAwards"]) {
     requireValue(record(log[keyName]), keyName);
     for (const [itemId, receipt] of Object.entries(log[keyName])) {
@@ -343,6 +382,8 @@ function normalizeLog(value, key) {
       requireValue(string(session.tagName), "tagName");
     if (session.color !== undefined)
       requireValue(color(session.color), "color");
+    if (session.deadlineId !== undefined && session.deadlineId !== null)
+      requireValue(id(session.deadlineId), "deadlineId");
   }
   return log;
 }
@@ -383,6 +424,10 @@ export function normalizeBackup(input, today, calendarDate = today) {
       minimumViableMode: bool,
       waterGoal: isWaterGoal,
       weeklyBudget: isPositiveInteger,
+      budgetPeriodDays: isBudgetPeriodDays,
+      budgetConfigured: bool,
+      lastExportedAt: nullable(timestamp),
+      vaultPinHash: nullable(isHexHash),
       theme: isTheme,
     },
     "settings",
@@ -483,6 +528,9 @@ export function normalizeBackup(input, today, calendarDate = today) {
       input.timetable === undefined
         ? seed.timetable
         : normalizeTimetable(input.timetable),
+    prepLists: normalizePrepLists(
+      input.prepLists === undefined ? seed.prepLists : input.prepLists,
+    ),
     dailyLogs,
   };
 }

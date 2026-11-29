@@ -3,6 +3,7 @@ import { Flag, Pencil, Pin, Plus, Trash2, X } from "lucide-react";
 import { diffDaysBetweenKeys, formatDisplayDate } from "../utils/dateUtils.js";
 import Modal from "./Modal.jsx";
 import CountdownCalendar from "./CountdownCalendar.jsx";
+import NeonCheckbox from "./NeonCheckbox.jsx";
 
 const inputStyle =
   "mt-1.5 w-full min-w-0 rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-2 text-zinc-900 dark:border-[#27272A] dark:bg-[#09090B] dark:text-zinc-100";
@@ -101,14 +102,12 @@ function CountdownEditor({ items, today, onSave, onPin, onDelete, onClose }) {
                 value={draft.targetDate}
                 onChange={(date) => change("targetDate", date)}
               />
-              <label className="flex min-h-10 items-center gap-2 text-sm text-zinc-800 dark:text-zinc-200">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-violet-500 dark:accent-violet-400"
+              <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-zinc-800 dark:text-zinc-200">
+                <NeonCheckbox
                   checked={draft.pinned}
-                  onChange={(event) => change("pinned", event.target.checked)}
+                  onChange={(checked) => change("pinned", checked)}
                 />
-                Ghim lên Home
+                <span>Ghim lên Home</span>
               </label>
               <div className="flex justify-end gap-2">
                 <button
