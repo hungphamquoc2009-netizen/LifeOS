@@ -135,19 +135,20 @@ export function collectDueReminders(state, nowMs, deliveredKeys = new Set()) {
     if (!delivered.has(item.key)) due.push(item);
   };
 
-  // 1. Upcoming timetable lessons within lead window (up to 5 minutes past start)
+  // 1. Upcoming timetable lessons within lead window (always at least 30 minutes before class)
   const dayKey = TIMETABLE_DAYS[(now.getDay() + 6) % 7];
   const lessons = state.timetable?.[dayKey] || [];
+  const lessonLeadMs = Math.max(leadMs, 30 * 60000);
   for (const lesson of lessons) {
     const startMs = parseTimeOnDate(now, lesson.startTime);
     if (startMs === null) continue;
-    if (nowMs >= startMs - leadMs && nowMs <= startMs + 5 * 60000) {
+    if (nowMs >= startMs - lessonLeadMs && nowMs <= startMs + 5 * 60000) {
       const minutesLeft = Math.max(0, Math.round((startMs - nowMs) / 60000));
       pushIfNew({
         key: `lesson:${calendarTodayKey}:${lesson.id}:${lesson.startTime}`,
         title:
           minutesLeft > 0
-            ? `Sắp tới giờ học (${minutesLeft} phút nữa)`
+            ? `Sắp tới giờ đi học (${minutesLeft} phút nữa)`
             : "Đến giờ học",
         body: `${lesson.subject} · ${lesson.startTime}–${lesson.endTime}`,
         tag: `lifeos-lesson-${lesson.id}`,

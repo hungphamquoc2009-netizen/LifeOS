@@ -262,6 +262,9 @@ export default function NotificationModal({
                 );
               })}
             </div>
+            <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+              Lịch học &amp; học thêm luôn được nhắc tối thiểu trước 30 phút.
+            </p>
           </div>
 
           <div className="grid grid-cols-2 gap-2">

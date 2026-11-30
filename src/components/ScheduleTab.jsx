@@ -1771,7 +1771,7 @@ export default function ScheduleTab({
               13:30 · Tiết 2→3 nghỉ 15p, còn lại nghỉ 10p
             </p>
             <p>
-              <strong className="u213-ink">Học thêm (90p/buổi):</strong>{" "}
+              <strong className="u213-ink">Học thêm (2g/buổi):</strong>{" "}
               T2 20:00 IELTS · T5 14:15 Toán, 20:00 Vật Lý · T6 18:00 IELTS · T7 15:00 Lý, 18:00 Toán
             </p>
           </div>

@@ -861,7 +861,7 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
       ["Trải nghiệm", "08:30", "09:15"],
       ["Tiếng Anh", "09:25", "10:10"],
       ["Văn", "10:20", "11:05"],
-      ["Học IELTS", "20:00", "21:30"],
+      ["Học IELTS", "20:00", "22:00"],
     ],
   );
   assert.deepEqual(
@@ -894,8 +894,8 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
       ["Toán", "08:30", "09:15"],
       ["Lý", "09:25", "10:10"],
       ["Lý", "10:20", "11:05"],
-      ["Học thêm Toán", "14:15", "15:45"],
-      ["Học thêm Vật Lý", "20:00", "21:30"],
+      ["Học thêm Toán", "14:15", "16:15"],
+      ["Học thêm Vật Lý", "20:00", "22:00"],
     ],
   );
   assert.deepEqual(
@@ -909,14 +909,14 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
       ["Lịch sử", "14:25", "15:10"],
       ["Thể dục", "15:25", "16:10"],
       ["Thể dục", "16:20", "17:05"],
-      ["Học IELTS", "18:00", "19:30"],
+      ["Học IELTS", "18:00", "20:00"],
     ],
   );
   assert.deepEqual(
     timetable.sat.map((l) => [l.subject, l.startTime, l.endTime]),
     [
-      ["Học thêm Lý", "15:00", "16:30"],
-      ["Học thêm Toán", "18:00", "19:30"],
+      ["Học thêm Lý", "15:00", "17:00"],
+      ["Học thêm Toán", "18:00", "20:00"],
     ],
   );
   assert.deepEqual(timetable.sun, []);
@@ -2191,6 +2191,23 @@ test("device reminder settings validate, normalize old backups, and collectDueRe
   assert.ok(digest.includes("5 tiết học"));
   assert.ok(digest.includes("1 việc định kỳ"));
   assert.ok(digest.includes("1 sinh nhật"));
+});
+
+test("collectDueReminders notifies at least 30 minutes before timetable and extra classes even with default 15-minute lead setting", async () => {
+  const s = scenario(at(30, 19, 30)); // Monday 19:30 -> 30m before Học IELTS 20:00-22:00
+  await s.run("updateSettings", { notificationsEnabled: true });
+  assert.equal(s.read().settings.reminderLeadMinutes, 15);
+
+  const due = collectDueReminders(s.read(), at(30, 19, 30), new Set());
+  const ieltsReminder = due.find((item) => item.body === "Học IELTS · 20:00–22:00");
+  assert.ok(ieltsReminder);
+  assert.equal(ieltsReminder.title, "Sắp tới giờ đi học (30 phút nữa)");
+
+  const tooEarly = collectDueReminders(s.read(), at(30, 19, 25), new Set());
+  assert.equal(
+    tooEarly.some((item) => item.body === "Học IELTS · 20:00–22:00"),
+    false,
+  );
 });
 
 test("daily deadline and chore reminders stay deduplicated as items are completed", async () => {

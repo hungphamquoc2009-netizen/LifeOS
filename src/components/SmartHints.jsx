@@ -6,6 +6,7 @@ import {
   CloudRain,
   Download,
   Flag,
+  GraduationCap,
   Moon,
   Repeat,
   Sparkles,
@@ -17,6 +18,7 @@ import {
   isPlanCompletedOn,
 } from "../utils/scheduleUtils.js";
 import { BEDTIME_STEPS, TIMETABLE_DAYS } from "../utils/seedData.js";
+import { isExtraLesson } from "../utils/timetable12A10.js";
 import NeonCheckbox from "./NeonCheckbox.jsx";
 
 const BACKUP_REMINDER_MS = 14 * 86400000;
@@ -66,6 +68,33 @@ export default function SmartHints({
 
   const calendarTodayKey = formatDateKey(now);
   const activeTodayKey = todayKey || calendarTodayKey;
+
+  const sortedSchoolLessons = lessons
+    .filter((lesson) => !isExtraLesson(lesson) && lesson?.startTime)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const firstMorningLesson = sortedSchoolLessons.find(
+    (lesson) => lesson.startTime < "12:30",
+  );
+  const firstAfternoonLesson = sortedSchoolLessons.find(
+    (lesson) => lesson.startTime >= "12:30",
+  );
+  const goToClassLessons = [
+    firstMorningLesson,
+    firstAfternoonLesson,
+    ...lessons.filter((lesson) => isExtraLesson(lesson) && lesson?.startTime),
+  ].filter(Boolean);
+  const upcomingClassReminders = goToClassLessons
+    .map((lesson) => {
+      const startMs = lessonTime(now, lesson.startTime);
+      const diffMs = startMs - +now;
+      if (!(diffMs > 0 && diffMs <= 30 * 60000)) return null;
+      return {
+        ...lesson,
+        minutesLeft: Math.max(1, Math.round(diffMs / 60000)),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
   const rainyLesson = lessons
     .filter((lesson) =>
@@ -131,6 +160,7 @@ export default function SmartHints({
   };
 
   if (
+    upcomingClassReminders.length === 0 &&
     !rainyLesson &&
     rainyPlans.length === 0 &&
     upcomingBirthdays.length === 0 &&
@@ -147,6 +177,22 @@ export default function SmartHints({
       aria-label="Nhắc việc"
       className="space-y-2 rounded-2xl border border-zinc-200 bg-white px-3.5 py-2.5 dark:border-[#27272A] dark:bg-[#18181B]"
     >
+      {upcomingClassReminders.map((lesson) => (
+        <p
+          key={`class-${lesson.id}`}
+          className="flex gap-2 text-xs leading-relaxed text-violet-700 dark:text-violet-200"
+        >
+          <GraduationCap size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">
+            Sắp tới giờ đi học: <strong>{lesson.subject}</strong> lúc{" "}
+            <span className="font-mono">
+              {lesson.startTime}–{lesson.endTime}
+            </span>{" "}
+            (còn {lesson.minutesLeft} phút).
+          </span>
+        </p>
+      ))}
+
       {rainyLesson && (
         <p className="flex gap-2 text-xs leading-relaxed text-sky-700 dark:text-sky-200">
           <CloudRain size={16} className="mt-0.5 shrink-0" aria-hidden="true" />

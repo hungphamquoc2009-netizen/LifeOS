@@ -4296,11 +4296,11 @@ test("Home prioritizes Quick Actions and TodayPlans before collapsed DisciplineS
   );
 });
 
-test("Home TimetableCard switches to the next day once today's last lesson has ended", async () => {
+test("Home TimetableCard switches to the next day once today's last lesson has ended and SmartHints reminds 30 minutes before class", async () => {
   await unmountApp();
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 
-  // Monday 11:05: school ended, but Học IELTS (20:00-21:30) remains -> stays on Monday
+  // Monday 11:05: school ended, but Học IELTS (20:00-22:00) remains -> stays on Monday
   vi.setSystemTime(new Date(2026, 10, 30, 11, 5));
   await renderApp();
 
@@ -4308,16 +4308,29 @@ test("Home TimetableCard switches to the next day once today's last lesson has e
     container.querySelector('section[aria-labelledby="timetable-heading"]');
   expect(timetableCard().textContent).toContain("Thời khóa biểu hôm nay");
   expect(timetableCard().textContent).toContain("Học IELTS");
+  expect(timetableCard().textContent).toContain("20:00 – 22:00");
   expect(timetableCard().textContent).toContain("Sắp tới");
 
-  // Monday 21:30: Học IELTS ended -> switches to Tuesday
+  // Monday 19:30: 30 minutes before Học IELTS (20:00-22:00) -> SmartHints shows class reminder
   await act(async () => {
-    vi.setSystemTime(new Date(2026, 10, 30, 21, 30));
+    vi.setSystemTime(new Date(2026, 10, 30, 19, 30));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  });
+  const hint = container.querySelector('aside[aria-label="Nhắc việc"]');
+  expect(hint).not.toBeNull();
+  expect(hint.textContent).toContain("Sắp tới giờ đi học: Học IELTS");
+  expect(hint.textContent).toContain("20:00–22:00");
+  expect(hint.textContent).toContain("còn 30 phút");
+
+  // Monday 22:00: Học IELTS (2h) ended -> switches to Tuesday
+  await act(async () => {
+    vi.setSystemTime(new Date(2026, 10, 30, 22, 0));
     document.dispatchEvent(new Event("visibilitychange"));
     await settle();
   });
   expect(timetableCard().textContent).toContain("Thời khóa biểu ngày mai · Thứ Ba");
-  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 21:30)");
+  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 22:00)");
   expect(timetableCard().textContent).toContain("GD địa phương");
   expect(timetableCard().textContent).not.toContain("Đang diễn ra");
   expect(timetableCard().textContent).not.toContain("Sắp tới");
@@ -4341,14 +4354,14 @@ test("Home TimetableCard switches to the next day once today's last lesson has e
   expect(timetableCard().textContent).toContain("Thời khóa biểu ngày mai · Thứ Tư");
   expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 17:05)");
 
-  // Saturday 19:30: last extra class (Học thêm Toán 18:00-19:30) ended -> switches to Sunday (Nghỉ)
+  // Saturday 20:00: last 2h extra class (Học thêm Toán 18:00-20:00) ended -> switches to Sunday (Nghỉ)
   await act(async () => {
-    vi.setSystemTime(new Date(2026, 11, 5, 19, 30));
+    vi.setSystemTime(new Date(2026, 11, 5, 20, 0));
     document.dispatchEvent(new Event("visibilitychange"));
     await settle();
   });
   expect(timetableCard().textContent).toContain(
     "Thời khóa biểu ngày mai · Chủ Nhật (Nghỉ)",
   );
-  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 19:30)");
+  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 20:00)");
 });
