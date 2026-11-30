@@ -11,7 +11,6 @@ import {
   Monitor,
   Moon,
   Settings,
-  Shield,
   Sun,
   Upload,
   X,
@@ -23,8 +22,6 @@ const THEME_OPTIONS = [
   { value: "light", label: "Sáng", icon: Sun },
   { value: "system", label: "Theo máy", icon: Monitor },
 ];
-const FOCUS_TARGET_OPTIONS = [60, 90, 120, 180];
-const CURFEW_HOUR_OPTIONS = [22, 23];
 
 export default function SettingsModal({
   isOpen,
@@ -70,9 +67,6 @@ export default function SettingsModal({
   if (!isOpen) return null;
 
   const currentTheme = settings.theme || DEFAULT_THEME;
-  const strictMode = settings.strictMode ?? true;
-  const dailyFocusTargetMinutes = settings.dailyFocusTargetMinutes ?? 90;
-  const sleepCurfewHour = settings.sleepCurfewHour ?? 23;
 
   const saveName = () => {
     const trimmed = name.trim();
@@ -346,115 +340,6 @@ export default function SettingsModal({
               />
             </button>
           </div>
-
-          <section
-            aria-labelledby="discipline-settings-heading"
-            className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-[#27272A] dark:bg-[#09090B]"
-          >
-            <h3
-              id="discipline-settings-heading"
-              className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-[#FAFAFA]"
-            >
-              <Shield size={15} aria-hidden="true" />
-              Chế độ Kỷ luật (Siết)
-            </h3>
-
-            <div className="flex items-center justify-between gap-3">
-              <span className="min-w-0">
-                <strong className="block text-sm text-zinc-900 dark:text-[#FAFAFA]">
-                  Chế độ Siết
-                </strong>
-                <small className="block text-xs leading-snug text-zinc-600 dark:text-[#A1A1AA]">
-                  Giữ 3 giây + ghi lý do khi hủy phiên, bật cảnh báo giới nghiêm
-                  ngủ
-                </small>
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={strictMode}
-                aria-label="Bật tắt Chế độ Siết"
-                onClick={() =>
-                  onUpdateSettings({ strictMode: !strictMode })
-                }
-                className={`relative h-7 w-12 shrink-0 rounded-full transition ${
-                  strictMode
-                    ? "bg-rose-600 dark:bg-rose-500"
-                    : "bg-zinc-300 dark:bg-[#27272A]"
-                }`}
-              >
-                <span
-                  className={`absolute top-1 h-5 w-5 rounded-full bg-white transition ${
-                    strictMode ? "left-6" : "left-1"
-                  }`}
-                />
-              </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Mục tiêu tập trung/ngày
-              </p>
-              <div
-                role="group"
-                aria-label="Mục tiêu tập trung mỗi ngày"
-                className="grid grid-cols-4 gap-1.5"
-              >
-                {FOCUS_TARGET_OPTIONS.map((mins) => {
-                  const active = dailyFocusTargetMinutes === mins;
-                  return (
-                    <button
-                      key={mins}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        onUpdateSettings({ dailyFocusTargetMinutes: mins })
-                      }
-                      className={`min-h-9 rounded-xl border font-mono text-xs font-bold transition-colors ${
-                        active
-                          ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
-                          : "border-zinc-300 bg-white text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                      }`}
-                    >
-                      {mins}p
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                Giờ giới nghiêm ngủ
-              </p>
-              <div
-                role="group"
-                aria-label="Giờ giới nghiêm ngủ"
-                className="grid grid-cols-2 gap-1.5"
-              >
-                {CURFEW_HOUR_OPTIONS.map((hour) => {
-                  const active = sleepCurfewHour === hour;
-                  return (
-                    <button
-                      key={hour}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        onUpdateSettings({ sleepCurfewHour: hour })
-                      }
-                      className={`min-h-9 rounded-xl border font-mono text-xs font-bold transition-colors ${
-                        active
-                          ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
-                          : "border-zinc-300 bg-white text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
-                      }`}
-                    >
-                      {hour}:00
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
 
           <div className="space-y-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-[#27272A] dark:bg-[#09090B]">
             <div className="flex flex-wrap items-center justify-between gap-2">

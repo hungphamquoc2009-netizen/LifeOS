@@ -12,7 +12,6 @@ import {
   History,
   Lock,
   Search,
-  ShieldAlert,
   Sparkles,
   Timer,
   Wallet,
@@ -37,26 +36,34 @@ import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
 
 const PAGE_SIZE = 25;
 const BEDTIME_STEPS_COUNT = Object.keys(BEDTIME_STEPS).length;
+const REMOVED_HISTORY_PREFIXES = ["supp-", "abort-", "drop-"];
+
+const isVisibleHistoryEntry = (entry) =>
+  !REMOVED_HISTORY_PREFIXES.some((prefix) => entry.id.startsWith(prefix));
+
+const hasVisibleSnapshotActivity = (snap, vaultLocked) =>
+  snap.totalRecords > 0 ||
+  snap.focusMinutes > 0 ||
+  snap.focusSessionsCount > 0 ||
+  snap.sleepMinutes > 0 ||
+  Boolean(snap.sleepWindow) ||
+  snap.workouts.length > 0 ||
+  snap.checkedIn ||
+  snap.completedHabits.length > 0 ||
+  snap.completedTasks.length > 0 ||
+  snap.waterCups > 0 ||
+  snap.bedtimeCount > 0 ||
+  snap.energy !== null ||
+  snap.mood !== null ||
+  Boolean(snap.highlight) ||
+  Boolean(snap.improvement) ||
+  (!vaultLocked && (snap.expenseTotal > 0 || snap.incomeTotal > 0));
 
 const RANGE_OPTIONS = [
   { key: "all", label: "Tất cả" },
   { key: 7, label: "7 ngày" },
   { key: 30, label: "30 ngày" },
 ];
-
-function normalizeAbortReasonItem(item) {
-  if (typeof item === "string") return { reason: item, count: null };
-  if (Array.isArray(item)) {
-    return { reason: String(item[0] ?? ""), count: Number(item[1]) || 0 };
-  }
-  if (item && typeof item === "object") {
-    return {
-      reason: item.reason ?? item.label ?? item.name ?? "",
-      count: item.count ?? item.total ?? null,
-    };
-  }
-  return { reason: "", count: null };
-}
 
 function BreakdownRow({ label, color = "#8b5cf6", valueText, pct }) {
   return (
@@ -127,7 +134,10 @@ export default function HistoryTab({
   );
 
   const allEntries = useMemo(
-    () => buildHistoryTimeline(state, { hideVault: vaultLocked }),
+    () =>
+      buildHistoryTimeline(state, { hideVault: vaultLocked }).filter(
+        isVisibleHistoryEntry,
+      ),
     [state, vaultLocked],
   );
   const summary = useMemo(
@@ -139,7 +149,7 @@ export default function HistoryTab({
       buildDailySnapshots(state, allEntries, {
         hideVault: vaultLocked,
         todayKey,
-      }),
+      }).filter((snap) => hasVisibleSnapshotActivity(snap, vaultLocked)),
     [state, allEntries, vaultLocked, todayKey],
   );
 
@@ -600,56 +610,25 @@ export default function HistoryTab({
                     {snap.totalRecords} bản ghi trong ngày
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  {snap.discipline && (() => {
-                    const discStatus =
-                      snap.discipline.status ||
-                      (snap.discipline.passed
-                        ? "passed"
-                        : snap.dateKey === todayKey
-                          ? "in_progress"
-                          : "missed");
-                    const discTone =
-                      discStatus === "passed"
-                        ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                        : discStatus === "in_progress"
-                          ? "border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-300"
-                          : "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300";
-                    const discLabel =
-                      discStatus === "passed"
-                        ? "Đạt"
-                        : discStatus === "in_progress"
-                          ? "Đang tích lũy"
-                          : "Chưa đạt";
-                    return (
-                      <span
-                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${discTone}`}
-                      >
-                        Kỷ luật {snap.discipline.score}/100 · {discLabel}
+                {(snap.checkedIn || snap.energy !== null || snap.mood !== null) && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {snap.checkedIn && (
+                      <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                        Điểm danh{snap.checkInTime ? ` ${snap.checkInTime}` : ""}
                       </span>
-                    );
-                  })()}
-                  {snap.abortCount > 0 && (
-                    <span className="rounded-full border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-700 dark:text-rose-300">
-                      {snap.abortCount} phá phiên
-                    </span>
-                  )}
-                  {snap.checkedIn && (
-                    <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                      Điểm danh{snap.checkInTime ? ` ${snap.checkInTime}` : ""}
-                    </span>
-                  )}
-                  {snap.energy !== null && (
-                    <span className="rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                      Năng lượng {snap.energy}/5
-                    </span>
-                  )}
-                  {snap.mood !== null && (
-                    <span className="rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                      Tâm trạng {snap.mood}/10
-                    </span>
-                  )}
-                </div>
+                    )}
+                    {snap.energy !== null && (
+                      <span className="rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                        Năng lượng {snap.energy}/5
+                      </span>
+                    )}
+                    {snap.mood !== null && (
+                      <span className="rounded-full border border-amber-500/35 bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                        Tâm trạng {snap.mood}/10
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
@@ -710,7 +689,7 @@ export default function HistoryTab({
                     {snap.examsCount > 0 ? ` · ${snap.examsCount} đề` : ""}
                   </p>
                   <p className="text-[11px] u213-muted">
-                    Vi chất {snap.supplementsCount}/2 · Trước ngủ {snap.bedtimeCount}/{BEDTIME_STEPS_COUNT}
+                    Trước ngủ {snap.bedtimeCount}/{BEDTIME_STEPS_COUNT}
                     {snap.waterCups > 0 ? ` · Nước ${snap.waterCups} cốc` : ""}
                   </p>
                 </div>
@@ -843,80 +822,8 @@ export default function HistoryTab({
     </section>
   );
 
-  const topAbortReasons = (summary.discipline?.topAbortReasons || [])
-    .map(normalizeAbortReasonItem)
-    .filter((item) => Boolean(item.reason));
-
   const overviewContent = (
     <section aria-label="Tổng hợp tất cả lịch sử" className="space-y-3">
-      {summary.discipline && (
-        <div className="u213-row space-y-2 rounded-2xl border p-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <p className="flex items-center gap-1.5 font-bold u213-ink">
-              <ShieldAlert
-                className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-300"
-                aria-hidden="true"
-              />
-              Kỷ luật &amp; Chấp hành
-            </p>
-            <span
-              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
-                summary.discipline.avgScore >= 70
-                  ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                  : "border-rose-500/35 bg-rose-500/12 text-rose-700 dark:text-rose-300"
-              }`}
-            >
-              TB {summary.discipline.avgScore}/100
-            </span>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-xl border u213-divider p-2">
-              <p className="text-[10px] font-bold u213-muted">Điểm TB</p>
-              <p className="mt-0.5 font-mono font-extrabold u213-ink">
-                {summary.discipline.avgScore}/100
-              </p>
-            </div>
-            <div className="rounded-xl border u213-divider p-2">
-              <p className="text-[10px] font-bold u213-muted">Đạt chuẩn</p>
-              <p className="mt-0.5 font-mono font-extrabold u213-ink">
-                {summary.discipline.passedDays}/{summary.discipline.evaluatedDays}{" "}
-                ngày
-              </p>
-            </div>
-            <div className="rounded-xl border u213-divider p-2">
-              <p className="text-[10px] font-bold u213-muted">Phá phiên</p>
-              <p className="mt-0.5 font-mono font-extrabold text-rose-600 dark:text-rose-300">
-                {summary.discipline.totalAborts} lần
-              </p>
-            </div>
-          </div>
-          {topAbortReasons.length > 0 && (
-            <div className="space-y-1 border-t u213-divider pt-2">
-              <p className="text-[11px] font-bold u213-muted">
-                Lý do phá phiên nhiều nhất
-              </p>
-              <ul className="space-y-1">
-                {topAbortReasons.map((item, index) => (
-                  <li
-                    key={`${item.reason}-${index}`}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="truncate font-semibold u213-ink">
-                      {item.reason}
-                    </span>
-                    {item.count !== null && (
-                      <span className="shrink-0 font-mono text-[11px] font-bold text-rose-600 dark:text-rose-300">
-                        {item.count} lần
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="grid grid-cols-2 gap-2">
         {summaryCards.map(({ key, label, Icon, primary, secondary }, index) => (
           <button

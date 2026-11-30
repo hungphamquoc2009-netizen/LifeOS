@@ -22,6 +22,11 @@ import {
   downloadTransactionsCsv,
 } from "../src/utils/financeStats.js";
 import {
+  normalizeSePayPayload,
+  parseBankNotificationText,
+  parseTransactionUrlParams,
+} from "../src/utils/bankMessageParser.js";
+import {
   hashVaultPin,
   isVaultUnlocked,
   verifyVaultPin,
@@ -1368,6 +1373,7 @@ test("finance actions validate amounts, retain settlement on edits and serialize
     {
       ...transaction,
       id: purchase,
+      account: "cash",
       dateKey: "2026-11-28",
       createdAt: new Date(at(28)).toISOString(),
     },
@@ -1411,6 +1417,275 @@ test("finance actions validate amounts, retain settlement on edits and serialize
   await s.run("deleteSavingsGoal", goal);
   for (const name of ["transactions", "debts", "savingsGoals"])
     assert.deepEqual(s.read()[name], []);
+});
+
+test("wallet balances track transaction edits, deletion, undo and internal transfers", async () => {
+  const day = "2026-11-28";
+  const s = scenario();
+  const balance = () => s.read().walletBalances;
+  const expense = { type: "expense", title: "Sách", category: "study", amount: 35000 };
+  assert.equal((await s.run("setWalletBalances", { cash: 100000, bank: 500000 })).ok, true);
+  const { id } = await s.run("addTransaction", { ...expense, account: "bank" });
+  assert.deepEqual(balance(), { cash: 100000, bank: 465000 });
+  await s.run("saveTransaction", id, { amount: 45000, account: "bank" });
+  assert.deepEqual(balance(), { cash: 100000, bank: 455000 });
+  assert.equal((await s.run("saveTransaction", id, { amount: 0, account: "cash" })).ok, false);
+  assert.deepEqual(balance(), { cash: 100000, bank: 455000 });
+  await s.run("saveTransaction", id, { amount: 20000 });
+  assert.equal(s.read().transactions[0].account, "cash");
+  assert.deepEqual(balance(), { cash: 80000, bank: 500000 });
+
+  const { id: income } = await s.run("addTransaction", {
+    type: "income", amount: 75000, title: "Tiền sinh nhật", category: "other", account: "bank",
+  });
+  assert.deepEqual(balance(), { cash: 80000, bank: 575000 });
+  const cashDeletion = await s.run("deleteTransaction", id);
+  const bankDeletion = await s.run("deleteTransaction", income);
+  assert.deepEqual(balance(), { cash: 100000, bank: 500000 });
+  const restoreCash = cashDeletion.notices[0].undo;
+  const restoreBank = bankDeletion.notices[0].undo;
+  await s.run("restoreDeletedItem", restoreCash);
+  await s.run("restoreDeletedItem", restoreBank);
+  await s.run("restoreDeletedItem", restoreBank);
+  assert.deepEqual(balance(), { cash: 80000, bank: 575000 });
+
+  const transactions = s.read().transactions;
+  await s.run("transferWalletFunds", { from: "bank", to: "cash", amount: 60000 });
+  assert.deepEqual(balance(), { cash: 140000, bank: 515000 });
+  await s.run("transferWalletFunds", { from: "cash", to: "bank", amount: 10000 });
+  assert.deepEqual(balance(), { cash: 130000, bank: 525000 });
+  assert.deepEqual(s.read().transactions, transactions);
+  assert.equal(computeCategoryBreakdown(s.read().transactions, 7, day).totalExpense, 20000);
+});
+
+test("wallet guards are atomic and concurrent transfers cannot overdraw the source", async () => {
+  const s = scenario();
+  const balance = () => s.read().walletBalances;
+  for (const draft of [null, { cash: -1, bank: 0 }, { cash: 0, bank: 0.5 }, { cash: "0", bank: 0 }])
+    assert.equal((await s.run("setWalletBalances", draft)).ok, false);
+  await s.run("setWalletBalances", { cash: 30, bank: 100 });
+  for (const draft of [
+    { from: "cash", to: "cash", amount: 1 },
+    { from: "savings", to: "bank", amount: 1 },
+    { from: "bank", to: "cash", amount: 0 },
+    { from: "bank", to: "cash", amount: 0.5 },
+  ])
+    assert.equal((await s.run("transferWalletFunds", draft)).ok, false);
+  const transfer = () => s.run("transferWalletFunds", { from: "bank", to: "cash", amount: 80 });
+  const [first, second] = await Promise.all([transfer(), transfer()]);
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(second.notices[0].message, "Số dư nguồn không đủ để chuyển.");
+  assert.deepEqual(balance(), { cash: 110, bank: 20 });
+  const spend = { type: "expense", amount: 30, title: "Ăn trưa", category: "other", account: "bank" };
+  const { id } = await s.run("addTransaction", spend);
+  assert.deepEqual(balance(), { cash: 110, bank: 0 });
+
+  await s.run("setWalletBalances", { cash: 10, bank: Number.MAX_SAFE_INTEGER });
+  assert.equal((await s.run("transferWalletFunds", { from: "cash", to: "bank", amount: 1 })).ok, false);
+  assert.equal((await s.run("addTransaction", { ...spend, type: "income", amount: 1 })).ok, false);
+  assert.equal((await s.run("deleteTransaction", id)).ok, false);
+  assert.deepEqual(balance(), { cash: 10, bank: Number.MAX_SAFE_INTEGER });
+  assert.equal((await s.run("sync")).ok, true);
+  assert.equal(s.read().transactions.length, 1);
+});
+
+test("bank messages distinguish signed transactions from reported balances and references", () => {
+  const debit = "VCB TK 123456 -35,000VND. SD: 1,250,000VND. ND: Thanh toán Grab FT1234567890";
+  assert.deepEqual(parseBankNotificationText(debit), {
+    type: "expense", amount: 35000, title: "Thanh toán Grab",
+    category: "transport", account: "bank", reportedBalance: 1250000,
+  });
+  const credit = "MB Bank TK **1234 +1 200 000 VND. Số dư: 2.500.000đ. Nội dung: Hoàn tiền Fahasa; REF: 7A8B9C0D1E";
+  assert.deepEqual(parseBankNotificationText(credit), {
+    type: "income", amount: 1200000, title: "Hoàn tiền Fahasa",
+    category: "study", account: "bank", reportedBalance: 2500000,
+  });
+  for (const [text, amount, type, category] of [
+    ["-35k an toi", 35000, "expense", "other"],
+    ["+500k me gui", 500000, "income", "other"],
+    ["1.5tr học", 1500000, "expense", "study"],
+    ["1,5tr mua giày", 1500000, "expense", "shopping"],
+    ["Hoàn tiền 50.000đ; ND: hóa đơn điện", 50000, "income", "bills"],
+    ["Thanh toán 25k; ND: trà sữa", 25000, "expense", "entertainment"],
+    ["-25k; ND: Hoàn tiền gửi xe", 25000, "expense", "transport"],
+  ]) {
+    const result = parseBankNotificationText(text);
+    assert.deepEqual([result.amount, result.type, result.category], [amount, type, category]);
+  }
+  assert.deepEqual(parseBankNotificationText("TPBank: 28/11/2026 21:08 -35.000đ; So du: 0đ; SD khả dụng: 0đ"), {
+    type: "expense", amount: 35000, title: "Chuyển khoản ngân hàng",
+    category: "other", account: "bank", reportedBalance: 0,
+  });
+  for (const text of ["", "TK 123456. SD: 1,250,000 VND", "SD: 500đ. Số dư khả dụng: 200đ",
+    "GD: -0 đ; SD: 500,000 đ", "ND: Mua sách 50k", "0.0001k", "9007199254740992đ"])
+    assert.equal(parseBankNotificationText(text), null);
+});
+
+test("Shortcut URLs accept percent-encoded SMS and structured transaction drafts", () => {
+  const sms = "+500k Mẹ gửi; SD: 1,200,000VND";
+  for (const key of ["import_tx", "sms"]) {
+    const params = new URLSearchParams({ [key]: sms });
+    assert.deepEqual(parseTransactionUrlParams("?" + params), parseBankNotificationText(sms));
+  }
+  const structured = "?tx_amount=120000&tx_type=income&tx_title=Ti%E1%BB%81n+m%E1%BA%B7t&tx_category=study&tx_account=cash&tx_balance=0";
+  assert.deepEqual(parseTransactionUrlParams(structured), {
+    type: "income", amount: 120000, title: "Tiền mặt",
+    category: "study", account: "cash", reportedBalance: 0,
+  });
+  assert.deepEqual(parseTransactionUrlParams("?import_tx=hello&tx_amount=1%2C5tr&tx_title=Wifi&tx_balance=-1"), {
+    type: "expense", amount: 1500000, title: "Wifi",
+    category: "bills", account: "bank", reportedBalance: null,
+  });
+  for (const query of ["", "?tx_amount=0", "?tx_amount=-1", "?tx_amount=20ABC", "?tx_amount=9007199254740992"])
+    assert.equal(parseTransactionUrlParams(query), null);
+});
+
+test("SePay normalizes amounts, dates and categories and sorts from oldest to newest", () => {
+  const payload = {
+    transactions: [
+      {
+        id: "2", amount_out: "35000.00", accumulated: "1250000.00",
+        transaction_date: "2026-11-30 14:25:00", transaction_content: "  Thanh toán Grab  ",
+      },
+      {
+        id: "99", amount_in: "500000.00", amount_out: "0.00", accumulated: "1285000.00",
+        transaction_date: "2026-11-30 08:00:00", transaction_content: "Tiền mua sách",
+      },
+      { id: "empty", amount_in: "0.00", amount_out: "0.00" },
+      { amount_in: "500000.00" },
+    ],
+  };
+  assert.deepEqual(normalizeSePayPayload(payload), [
+    {
+      externalId: "99", type: "income", amount: 500000, accumulatedBalance: 1285000,
+      dateKey: "2026-11-30", title: "Tiền mua sách", category: "study",
+    },
+    {
+      externalId: "2", type: "expense", amount: 35000, accumulatedBalance: 1250000,
+      dateKey: "2026-11-30", title: "Thanh toán Grab", category: "transport",
+    },
+  ]);
+  assert.deepEqual(normalizeSePayPayload([
+    { reference_number: " 10 ", amount_out: "35.60", accumulated: "-8.00", bank_brand_name: "Vietcombank" },
+    { id: 2, amount_in: "50.49", amount_out: "1", accumulated: "", transaction_date: "2026-02-30" },
+    { id: "9007199254740994", amount_in: "9007199254740992.00" },
+    null,
+  ], "2026-12-01"), [
+    {
+      externalId: "2", type: "income", amount: 50, accumulatedBalance: null,
+      dateKey: "2026-12-01", title: "Giao dịch SePay", category: "other",
+    },
+    {
+      externalId: "10", type: "expense", amount: 36, accumulatedBalance: 0,
+      dateKey: "2026-12-01", title: "Vietcombank", category: "other",
+    },
+  ]);
+  assert.deepEqual(normalizeSePayPayload({ transactions: {} }), []);
+});
+
+test("SePay sync imports each external ID once and reconciles the latest balance on repeat", async () => {
+  const s = scenario(at(30, 18));
+  await s.run("setWalletBalances", { cash: 10000, bank: 80000 });
+  const income = {
+    id: "100", amount_in: "500000.00", accumulated: "1285000.00",
+    transaction_date: "2026-11-30 09:00:00", transaction_content: "Tiền mua sách",
+  };
+  const expense = {
+    id: "101", amount_out: "35000.00", accumulated: "1250000.00",
+    transaction_date: "2026-11-30 14:25:00", transaction_content: "Thanh toán Grab",
+  };
+  const payload = { transactions: [expense, income, income] };
+  const [first, repeated] = await Promise.all([
+    s.run("syncBankTransactions", payload),
+    s.run("syncBankTransactions", payload),
+  ]);
+  assert.match(first.notices[0].message, /2 giao dịch mới/);
+  assert.match(repeated.notices[0].message, /0 giao dịch mới/);
+  const firstSync = s.read();
+  assert.deepEqual(firstSync.walletBalances, { cash: 10000, bank: 1250000 });
+  assert.deepEqual(firstSync.syncedBankTxIds, ["100", "101"]);
+  assert.equal(firstSync.lastBankSyncAt, new Date(at(30, 18)).toISOString());
+  assert.deepEqual(
+    firstSync.transactions.map(({ type, amount, category, account, dateKey }) =>
+      [type, amount, category, account, dateKey]),
+    [["income", 500000, "study", "bank", "2026-11-30"], ["expense", 35000, "transport", "bank", "2026-11-30"]],
+  );
+
+  await s.run("setWalletBalances", { cash: 10000, bank: 5 });
+  s.setTime(at(30, 19));
+  await s.run("syncBankTransactions", payload);
+  const synced = s.read();
+  assert.deepEqual(synced.transactions, firstSync.transactions);
+  assert.deepEqual(synced.walletBalances, firstSync.walletBalances);
+  assert.equal(synced.lastBankSyncAt, new Date(at(30, 19)).toISOString());
+
+  const noReportedBalance = { id: "102", amount_out: "50.00" };
+  await s.run("syncBankTransactions", [noReportedBalance]);
+  assert.deepEqual(s.read().walletBalances, { cash: 10000, bank: 1249950 });
+  assert.equal(s.read().transactions.at(-1).dateKey, "2026-11-30");
+  const beforeFailure = s.read();
+  s.setTime(at(30, 20));
+  assert.equal((await s.run("syncBankTransactions", { error: "Invalid response" })).ok, false);
+  assert.deepEqual(s.read(), beforeFailure);
+  const empty = await s.run("syncBankTransactions", { transactions: [] });
+  assert.match(empty.notices[0].message, /0 giao dịch mới/);
+  assert.equal(s.read().lastBankSyncAt, new Date(at(30, 20)).toISOString());
+});
+
+test("SePay prevents duplicate imports after cache eviction, deletion and backup restore", async () => {
+  const old = { id: "1", amount_in: "10.00" };
+  const entries = Array.from({ length: 502 }, (_, index) => ({
+    ...old,
+    id: String(index + 1),
+  }));
+  const s = scenario();
+  await s.run("syncBankTransactions", entries);
+  const initial = s.read();
+  assert.equal(initial.transactions.length, 502);
+  assert.equal(initial.syncedBankTxIds.length, 500);
+  assert.equal(initial.syncedBankTxIds[0], "3");
+  assert.equal(initial.syncedBankTxIds.at(-1), "502");
+
+  await s.run("deleteTransaction", initial.transactions[0].id);
+  const restored = scenario();
+  await restored.run("importData", s.read());
+  const replay = await restored.run("syncBankTransactions", [old, entries[1]]);
+  assert.match(replay.notices[0].message, /0 giao dịch mới/);
+  assert.equal(restored.read().transactions.length, 501);
+  assert.deepEqual(restored.read().walletBalances, { cash: 0, bank: 5010 });
+});
+
+test("backups predating wallets retain their transactions with a zero balance and cash default", async () => {
+  const day = "2026-11-28";
+  const backup = fresh(at(28)).state;
+  delete backup.walletBalances;
+  delete backup.syncedBankTxIds;
+  delete backup.deletedBankTxIds;
+  delete backup.lastBankSyncAt;
+  const transaction = {
+    id: "older-transaction", type: "income", amount: 100, category: "other",
+    title: "Tiền cũ", dateKey: day, createdAt: new Date(at(28)).toISOString(),
+  };
+  backup.transactions = [transaction];
+  for (const version of [undefined, 1, 2]) {
+    const imported = parseBackup(JSON.stringify({ ...backup, version }), day);
+    assert.deepEqual(imported.walletBalances, { cash: 0, bank: 0 });
+    assert.deepEqual(imported.syncedBankTxIds, []);
+    assert.deepEqual(imported.deletedBankTxIds, []);
+    assert.equal(imported.lastBankSyncAt, null);
+    assert.deepEqual(imported.transactions, [{ ...transaction, account: "cash" }]);
+  }
+  const s = scenario(at(28), backup);
+  assert.equal((await s.run("sync")).ok, true);
+  assert.deepEqual(s.read().walletBalances, { cash: 0, bank: 0 });
+  for (const walletBalances of [null, {}, { cash: 0, bank: -1 }, { cash: 0, bank: Number.MAX_SAFE_INTEGER + 1 }])
+    assert.throws(() => parseBackup(JSON.stringify({ ...backup, walletBalances }), day), /walletBalances/);
+  for (const field of ["syncedBankTxIds", "deletedBankTxIds"])
+    assert.throws(() => parseBackup(JSON.stringify({ ...backup, [field]: [1] }), day), new RegExp(field));
+  assert.throws(() => parseBackup(JSON.stringify({ ...backup, lastBankSyncAt: day }), day), /lastBankSyncAt/);
+  backup.transactions[0] = { ...transaction, account: "savings" };
+  assert.throws(() => parseBackup(JSON.stringify(backup), day), /transactions.*account/);
 });
 
 test("chores use calendar dates and birthdays use their next real month/day", async () => {
@@ -1837,6 +2112,9 @@ test("useLifeOSStore exposes the expansion actions alongside data and the focus 
     "addTransaction",
     "saveTransaction",
     "deleteTransaction",
+    "setWalletBalances",
+    "transferWalletFunds",
+    "syncBankTransactions",
     "saveDebt",
     "toggleDebtSettled",
     "deleteDebt",
@@ -2083,6 +2361,7 @@ test("examLogs, daily reflection, spaced review, finance category breakdown, deb
   await s.run("toggleDebtSettled", debtId, true);
   assert.equal(s.read().transactions[0].type, "income");
   assert.equal(s.read().transactions[0].amount, 120000);
+  assert.deepEqual(s.read().walletBalances, { cash: 120000, bank: 0 });
 
   const { id: goalId } = await s.run("saveSavingsGoal", null, {
     title: "Laptop",
@@ -2094,6 +2373,7 @@ test("examLogs, daily reflection, spaced review, finance category breakdown, deb
   assert.equal(s.read().transactions.length, 3);
   assert.equal(s.read().transactions[1].type, "expense");
   assert.equal(s.read().transactions[2].type, "income");
+  assert.deepEqual(s.read().walletBalances, { cash: 50000, bank: 0 });
 
   const breakdown = computeCategoryBreakdown(
     s.read().transactions,

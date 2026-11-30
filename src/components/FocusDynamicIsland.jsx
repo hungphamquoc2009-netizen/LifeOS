@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { elapsedAt, remainingAt } from "../store/focus.js";
 import { MIN_EARLY_COMPLETE_MINUTES } from "../utils/gameMath.js";
-import { StrictAbortModal } from "./DisciplineSection.jsx";
 import Modal from "./Modal.jsx";
 import "./FocusDynamicIsland.css";
 
@@ -34,7 +33,6 @@ function fmtMinutes(minutes) {
 export default function FocusDynamicIsland({
   timer,
   tags = [],
-  strictMode = true,
   sleepingSince = null,
   todaySleepMinutes = 0,
   onStartTimer,
@@ -54,7 +52,6 @@ export default function FocusDynamicIsland({
   const [liveNotice, setLiveNotice] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isEarlyModalOpen, setIsEarlyModalOpen] = useState(false);
-  const [isAbortModalOpen, setIsAbortModalOpen] = useState(false);
 
   const rootRef = useRef(null);
   const atRef = useRef(null);
@@ -259,10 +256,6 @@ export default function FocusDynamicIsland({
   };
 
   const requestCancelTimer = () => {
-    if (strictMode && !isIdle) {
-      setIsAbortModalOpen(true);
-      return;
-    }
     void onCancelTimer?.();
   };
 
@@ -547,13 +540,6 @@ export default function FocusDynamicIsland({
             </div>
           </div>
         </Modal>
-      )}
-
-      {isAbortModalOpen && !isIdle && (
-        <StrictAbortModal
-          onConfirm={(reason) => onCancelTimer?.(reason)}
-          onClose={() => setIsAbortModalOpen(false)}
-        />
       )}
     </>
   );

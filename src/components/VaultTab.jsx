@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ArrowLeftRight,
+  Banknote,
   BarChart3,
   Cake,
   Check,
@@ -9,26 +11,33 @@ import {
   Download,
   ExternalLink,
   HandCoins,
+  Landmark,
   ListChecks,
   Lock,
+  MessageSquareText,
   Minus,
   Pencil,
   PiggyBank,
   Pin,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCcw,
   Search,
+  Smartphone,
   Trash2,
   Wallet,
   X,
 } from "lucide-react";
+import { transition } from "../store/actions.js";
+import { exclusive, STORAGE_KEY, transact } from "../store/storage.js";
 import {
   formatDateKey,
   formatDisplayDate,
   getLastNDaysKeys,
 } from "../utils/dateUtils.js";
 import {
+  FINANCE_CATEGORY_LABELS as TX_CATEGORIES,
   computeCategoryBreakdown,
   downloadTransactionsCsv,
 } from "../utils/financeStats.js";
@@ -41,15 +50,7 @@ import {
 import Modal from "./Modal.jsx";
 import NeonCheckbox from "./NeonCheckbox.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
-
-const TX_CATEGORIES = {
-  transport: "Đi lại",
-  study: "Học tập",
-  entertainment: "Giải trí",
-  shopping: "Mua sắm",
-  bills: "Hóa đơn",
-  other: "Khác",
-};
+import ShortcutImportModal from "./ShortcutImportModal.jsx";
 
 const VAULT_TAGS = {
   study: "Học tập",
@@ -84,6 +85,17 @@ const QUICK_AMOUNT_DELTAS = [
 
 function formatMoney(amount) {
   return `${Number(amount || 0).toLocaleString("vi-VN")}₫`;
+}
+
+function formatBankSyncLabel(lastBankSyncAt) {
+  if (!lastBankSyncAt) return "Chưa đồng bộ SePay";
+  const date = new Date(lastBankSyncAt);
+  if (Number.isNaN(date.getTime())) return "Chưa đồng bộ SePay";
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const mo = String(date.getMonth() + 1).padStart(2, "0");
+  return `Đồng bộ SePay: ${hh}:${mm} ${dd}/${mo}`;
 }
 
 function VaultDisclosure({ title, icon: Icon, summary, children }) {
@@ -308,6 +320,7 @@ function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
       ? {
           type: initialTransaction.type || "expense",
           amount: String(initialTransaction.amount ?? ""),
+          account: initialTransaction.account === "bank" ? "bank" : "cash",
           category: initialTransaction.category || "other",
           title: initialTransaction.title || "",
           dateKey: initialTransaction.dateKey || todayKey,
@@ -315,6 +328,7 @@ function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
       : {
           type: "expense",
           amount: "",
+          account: "cash",
           category: "other",
           title: "",
           dateKey: todayKey,
@@ -343,6 +357,7 @@ function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
     const ok = await onSave(initialTransaction?.id ?? null, {
       type: draft.type,
       amount: numeric,
+      account: draft.account,
       category: draft.category,
       title: draft.title.trim(),
       dateKey: draft.dateKey,
@@ -395,6 +410,38 @@ function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
               >
                 Thu nhập
               </button>
+            </div>
+
+            <div className="space-y-1">
+              <span className="block text-sm text-zinc-700 dark:text-zinc-300">
+                Nguồn tiền
+              </span>
+              <div
+                role="group"
+                aria-label="Nguồn tiền"
+                className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-950"
+              >
+                {[
+                  ["cash", "Tiền mặt"],
+                  ["bank", "Ngân hàng"],
+                ].map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={draft.account === value}
+                    onClick={() =>
+                      setDraft((prev) => ({ ...prev, account: value }))
+                    }
+                    className={`min-h-9 rounded-lg text-xs font-bold ${
+                      draft.account === value
+                        ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300"
+                        : "text-zinc-600 dark:text-zinc-400"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <label className="block text-sm text-zinc-700 dark:text-zinc-300">
@@ -499,6 +546,236 @@ function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
                 className="inline-flex min-h-10 items-center rounded-xl bg-violet-600 px-4 text-sm font-bold text-white hover:bg-violet-500 dark:bg-violet-500"
               >
                 {isEditing ? "Cập nhật" : "Lưu"}
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+    </Modal>
+  );
+}
+
+function BalanceModal({ initialBalances, onSave, onClose }) {
+  const [bank, setBank] = useState(String(initialBalances?.bank ?? 0));
+  const [cash, setCash] = useState(String(initialBalances?.cash ?? 0));
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const nextBank = Number(bank);
+    const nextCash = Number(cash);
+    if (
+      !Number.isSafeInteger(nextBank) ||
+      nextBank < 0 ||
+      !Number.isSafeInteger(nextCash) ||
+      nextCash < 0
+    ) {
+      setError("Nhập số dư nguyên không âm cho cả hai ví.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    const ok = await onSave({ bank: nextBank, cash: nextCash });
+    setPending(false);
+    if (ok) onClose();
+    else setError("Không thể cập nhật số dư.");
+  };
+
+  return (
+    <Modal label="Cập nhật số dư ví" onClose={onClose}>
+      <div className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-200 bg-white p-4 pb-6 text-zinc-900 sm:rounded-3xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold">Cập nhật số dư thực tế</h2>
+          <button
+            type="button"
+            aria-label="Đóng biểu mẫu số dư"
+            onClick={onClose}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={submit} className="space-y-3">
+          <fieldset className="space-y-3" disabled={pending}>
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Tài khoản ngân hàng (VNĐ)
+              <input
+                className={`${inputStyle} font-mono`}
+                type="number"
+                min="0"
+                step="1"
+                name="bank"
+                value={bank}
+                onChange={(e) => {
+                  setError("");
+                  setBank(e.target.value);
+                }}
+                required
+              />
+            </label>
+
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Tiền mặt (VNĐ)
+              <input
+                className={`${inputStyle} font-mono`}
+                type="number"
+                min="0"
+                step="1"
+                name="cash"
+                value={cash}
+                onChange={(e) => {
+                  setError("");
+                  setCash(e.target.value);
+                }}
+                required
+              />
+            </label>
+
+            {error && (
+              <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">
+                {error}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-10 items-center rounded-xl border border-zinc-300 px-3.5 text-sm font-semibold text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="inline-flex min-h-10 items-center rounded-xl bg-violet-600 px-4 text-sm font-bold text-white hover:bg-violet-500 dark:bg-violet-500"
+              >
+                Lưu số dư
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+    </Modal>
+  );
+}
+
+function TransferModal({ walletBalances, onTransfer, onClose }) {
+  const [from, setFrom] = useState("bank");
+  const [amount, setAmount] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const to = from === "bank" ? "cash" : "bank";
+  const available = walletBalances?.[from] ?? 0;
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const numeric = Number(amount);
+    if (!Number.isSafeInteger(numeric) || numeric <= 0) {
+      setError("Nhập số tiền chuyển nguyên dương.");
+      return;
+    }
+    if (numeric > available) {
+      setError("Số dư nguồn không đủ để chuyển.");
+      return;
+    }
+    setPending(true);
+    setError("");
+    const ok = await onTransfer({ from, to, amount: numeric });
+    setPending(false);
+    if (ok) onClose();
+    else setError("Không thể thực hiện chuyển tiền.");
+  };
+
+  return (
+    <Modal label="Chuyển tiền giữa 2 ví" onClose={onClose}>
+      <div className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-200 bg-white p-4 pb-6 text-zinc-900 sm:rounded-3xl dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-bold">Chuyển tiền nội bộ</h2>
+          <button
+            type="button"
+            aria-label="Đóng biểu mẫu chuyển tiền"
+            onClick={onClose}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-300 text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={submit} className="space-y-3">
+          <fieldset className="space-y-3" disabled={pending}>
+            <div
+              role="group"
+              aria-label="Chiều chuyển tiền"
+              className="grid grid-cols-2 gap-1.5 rounded-xl border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-950"
+            >
+              {[
+                ["bank", "Ngân hàng → Tiền mặt"],
+                ["cash", "Tiền mặt → Ngân hàng"],
+              ].map(([source, label]) => (
+                <button
+                  key={source}
+                  type="button"
+                  aria-pressed={from === source}
+                  onClick={() => {
+                    setError("");
+                    setFrom(source);
+                  }}
+                  className={`min-h-9 rounded-lg px-2 text-xs font-bold ${
+                    from === source
+                      ? "bg-white text-violet-700 shadow-sm dark:bg-zinc-800 dark:text-violet-300"
+                      : "text-zinc-600 dark:text-zinc-400"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <p className="text-xs text-zinc-600 dark:text-zinc-400">
+              Khả dụng tại {from === "bank" ? "Ngân hàng" : "Tiền mặt"}:{" "}
+              <strong className="font-mono text-zinc-900 dark:text-zinc-100">
+                {formatMoney(available)}
+              </strong>
+            </p>
+
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Số tiền chuyển (VNĐ)
+              <input
+                className={`${inputStyle} font-mono`}
+                type="number"
+                min="1"
+                step="1"
+                name="amount"
+                value={amount}
+                onChange={(e) => {
+                  setError("");
+                  setAmount(e.target.value);
+                }}
+                required
+              />
+            </label>
+
+            {error && (
+              <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">
+                {error}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex min-h-10 items-center rounded-xl border border-zinc-300 px-3.5 text-sm font-semibold text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="inline-flex min-h-10 items-center rounded-xl bg-violet-600 px-4 text-sm font-bold text-white hover:bg-violet-500 dark:bg-violet-500"
+              >
+                Xác nhận chuyển
               </button>
             </div>
           </fieldset>
@@ -1678,6 +1955,9 @@ export default function VaultTab({
   onAddTransaction,
   onSaveTransaction,
   onDeleteTransaction,
+  onSetWalletBalances,
+  onTransferWalletFunds,
+  onSyncBankTransactions,
   onSaveDebt,
   onToggleDebtSettled,
   onDeleteDebt,
@@ -1706,6 +1986,9 @@ export default function VaultTab({
   const [showAllTransactions, setShowAllTransactions] = useState(false);
   const [chartDays, setChartDays] = useState(7);
   const [txModal, setTxModal] = useState(null);
+  const [balanceModalOpen, setBalanceModalOpen] = useState(false);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [smsImportOpen, setSmsImportOpen] = useState(false);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [debtModal, setDebtModal] = useState(null);
   const [recordDebtTx, setRecordDebtTx] = useState(false);
@@ -1720,9 +2003,85 @@ export default function VaultTab({
   const [noteTagFilter, setNoteTagFilter] = useState("all");
   const [noteModal, setNoteModal] = useState(null);
   const [copiedNoteId, setCopiedNoteId] = useState(null);
+  const [copiedShortcut, setCopiedShortcut] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState("");
   const copyTimerRef = useRef(null);
+  const shortcutCopyTimerRef = useRef(null);
 
-  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+  useEffect(
+    () => () => {
+      clearTimeout(copyTimerRef.current);
+      clearTimeout(shortcutCopyTimerRef.current);
+    },
+    [],
+  );
+
+  const walletBalances = state.walletBalances || { cash: 0, bank: 0 };
+  const totalWalletBalance =
+    (walletBalances.bank || 0) + (walletBalances.cash || 0);
+  const shortcutOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "https://lifeos.app";
+  const shortcutTemplateUrl = `${shortcutOrigin}/?import_tx=`;
+
+  const handleSyncSepay = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setSyncError("");
+    try {
+      const response = await fetch("/api/sepay-sync");
+      const data = await response.json().catch(() => null);
+      const httpOk =
+        response.ok ?? (response.status >= 200 && response.status < 300);
+      if (!httpOk || !data || data.error) {
+        setSyncError(
+          data?.error ||
+            `Đồng bộ SePay thất bại (HTTP ${response.status || 500}).`,
+        );
+        return;
+      }
+      let ok = false;
+      if (onSyncBankTransactions) {
+        ok = await onSyncBankTransactions(data);
+      } else {
+        const res = await transact({
+          lock: exclusive,
+          clock: Date.now,
+          reduce: transition,
+          command: {
+            type: "syncBankTransactions",
+            args: [data],
+            id:
+              globalThis.crypto?.randomUUID?.() ||
+              Date.now().toString(36) + Math.random().toString(36).slice(2),
+          },
+        });
+        ok = Boolean(res?.ok);
+        window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+      }
+      if (!ok) {
+        setSyncError("Dữ liệu SePay trả về không hợp lệ.");
+      }
+    } catch (err) {
+      setSyncError(err?.message || "Không thể kết nối tới máy chủ SePay.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleCopyShortcut = async () => {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(shortcutTemplateUrl);
+      setCopiedShortcut(true);
+      clearTimeout(shortcutCopyTimerRef.current);
+      shortcutCopyTimerRef.current = setTimeout(() => setCopiedShortcut(false), 2000);
+    } catch {
+      // Clipboard API can fail in restricted contexts.
+    }
+  };
 
   const handleCopyNote = async (note) => {
     const copyText =
@@ -1863,6 +2222,88 @@ export default function VaultTab({
 
   const walletContent = (
     <div className="space-y-4 u213-section">
+      <section
+        aria-labelledby="wallet-balances-heading"
+        className="u213-row space-y-2.5 rounded-2xl border p-3.5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2
+              id="wallet-balances-heading"
+              className="text-xs font-bold u213-muted"
+            >
+              Số dư thực tế
+            </h2>
+            <p className="mt-0.5 font-mono text-lg font-extrabold u213-ink">
+              {formatMoney(totalWalletBalance)}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={handleSyncSepay}
+              className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${syncing ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              {syncing ? "Đang đồng bộ..." : "Đồng bộ SePay"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBalanceModalOpen(true)}
+              className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+              Cập nhật số dư
+            </button>
+            <button
+              type="button"
+              onClick={() => setTransferModalOpen(true)}
+              className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
+            >
+              <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+              Chuyển tiền
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <div className="rounded-xl border u213-divider p-2.5">
+            <p className="flex items-center gap-1 text-[11px] font-semibold u213-muted">
+              <Landmark className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Tài khoản ngân hàng
+            </p>
+            <p className="mt-1 font-mono text-sm font-bold u213-ink">
+              {formatMoney(walletBalances.bank)}
+            </p>
+            <p className="mt-1 text-[11px] u213-muted">
+              {formatBankSyncLabel(state.lastBankSyncAt)}
+            </p>
+          </div>
+          <div className="rounded-xl border u213-divider p-2.5">
+            <p className="flex items-center gap-1 text-[11px] font-semibold u213-muted">
+              <Banknote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Tiền mặt
+            </p>
+            <p className="mt-1 font-mono text-sm font-bold u213-ink">
+              {formatMoney(walletBalances.cash)}
+            </p>
+          </div>
+        </div>
+
+        {syncError && (
+          <p
+            role="alert"
+            className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300"
+          >
+            {syncError}
+          </p>
+        )}
+      </section>
+
       {!budgetConfigured && (
         <section
           aria-labelledby="budget-onboarding-heading"
@@ -1903,7 +2344,7 @@ export default function VaultTab({
               {formatMoney(Math.round(budget / periodDays))}/ngày
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               aria-label="Chỉnh ngân sách"
@@ -1912,6 +2353,14 @@ export default function VaultTab({
             >
               <Pencil className="h-3 w-3" aria-hidden="true" />
               Sửa
+            </button>
+            <button
+              type="button"
+              onClick={() => setSmsImportOpen(true)}
+              className="u213-control inline-flex min-h-9 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
+            >
+              <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />
+              Dán SMS
             </button>
             <button
               type="button"
@@ -2054,10 +2503,15 @@ export default function VaultTab({
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold u213-ink">{tx.title}</p>
-                  <p className="u213-muted">
-                    {TX_CATEGORIES[tx.category] || "Khác"} ·{" "}
-                    <span className="font-mono">
-                      {formatDisplayDate(tx.dateKey, true)}
+                  <p className="flex flex-wrap items-center gap-1.5 u213-muted">
+                    <span>
+                      {TX_CATEGORIES[tx.category] || "Khác"} ·{" "}
+                      <span className="font-mono">
+                        {formatDisplayDate(tx.dateKey, true)}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center rounded-md border u213-divider px-1.5 py-0.5 text-[10px] font-semibold">
+                      {tx.account === "bank" ? "Ngân hàng" : "Tiền mặt"}
                     </span>
                   </p>
                 </div>
@@ -2352,6 +2806,41 @@ export default function VaultTab({
         ) : (
           <p className="text-xs u213-muted">Chưa có mục tiêu tiết kiệm.</p>
         )}
+      </VaultDisclosure>
+
+      <VaultDisclosure
+        title="Tự động hóa qua iOS Shortcut"
+        icon={Smartphone}
+        summary="Link nhập nhanh"
+      >
+        <p className="text-xs leading-relaxed u213-muted">
+          Tạo Automation khi nhận thông báo biến động số dư trên iPhone, sau đó mở liên kết mẫu dưới đây kèm nội dung tin nhắn đã mã hóa URL:
+        </p>
+        <div className="u213-row flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs">
+          <code className="min-w-0 flex-1 break-all font-mono u213-ink">
+            {shortcutTemplateUrl}
+          </code>
+          <button
+            type="button"
+            onClick={handleCopyShortcut}
+            className="u213-control inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
+          >
+            {copiedShortcut ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" aria-hidden="true" />
+                Đã sao chép
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                Sao chép link
+              </>
+            )}
+          </button>
+        </div>
+        <p className="text-[11px] u213-muted">
+          Hoặc dùng tham số rời: <span className="font-mono">?tx_amount=45000&amp;tx_type=expense&amp;tx_title=...</span>
+        </p>
       </VaultDisclosure>
     </div>
   );
@@ -2853,6 +3342,34 @@ export default function VaultTab({
             onSaveTransaction ?? ((_, draft) => onAddTransaction?.(draft))
           }
           onClose={() => setTxModal(null)}
+        />
+      )}
+      {balanceModalOpen && (
+        <BalanceModal
+          initialBalances={walletBalances}
+          onSave={(draft) => onSetWalletBalances?.(draft)}
+          onClose={() => setBalanceModalOpen(false)}
+        />
+      )}
+      {transferModalOpen && (
+        <TransferModal
+          walletBalances={walletBalances}
+          onTransfer={(draft) => onTransferWalletFunds?.(draft)}
+          onClose={() => setTransferModalOpen(false)}
+        />
+      )}
+      {smsImportOpen && (
+        <ShortcutImportModal
+          initialData={null}
+          showPasteInput={true}
+          todayKey={calendarTodayKey}
+          walletBalances={walletBalances}
+          vaultLocked={false}
+          onSaveTransaction={
+            onSaveTransaction ?? ((_, draft) => onAddTransaction?.(draft))
+          }
+          onSetWalletBalances={onSetWalletBalances}
+          onClose={() => setSmsImportOpen(false)}
         />
       )}
       {budgetModalOpen && (

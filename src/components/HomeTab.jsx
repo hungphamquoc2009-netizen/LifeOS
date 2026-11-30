@@ -3,12 +3,10 @@ import MorningDashboard from "./MorningDashboard.jsx";
 import ThemeSwitch from "./ThemeSwitch.jsx";
 
 export default function HomeTab({
-  state,
   profile,
   todayKey,
   todayLog,
   dailyLogs,
-  strictMode = true,
   isDark = false,
   onToggleTheme,
   notificationsActive = false,
@@ -23,9 +21,6 @@ export default function HomeTab({
   onMarkChoreDone,
   onTogglePlan,
   onSavePlan,
-  onLockCommitments,
-  onUpdateCommitmentStatus,
-  onResolveYesterdayItem,
   onOpenSchedule,
   onOpenTimetable,
   onOpenTrain,
@@ -81,8 +76,6 @@ export default function HomeTab({
       </header>
 
       <MorningDashboard
-        state={state}
-        strictMode={strictMode}
         name={profile.name}
         sleepingSince={profile.sleepingSince}
         todayKey={todayKey}
@@ -105,9 +98,6 @@ export default function HomeTab({
         onMarkChoreDone={onMarkChoreDone}
         onTogglePlan={onTogglePlan}
         onSavePlan={onSavePlan}
-        onLockCommitments={onLockCommitments}
-        onUpdateCommitmentStatus={onUpdateCommitmentStatus}
-        onResolveYesterdayItem={onResolveYesterdayItem}
         onOpenSchedule={onOpenSchedule}
         onOpenTimetable={onOpenTimetable}
         timetable={timetable}

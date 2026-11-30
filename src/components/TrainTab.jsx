@@ -16,7 +16,6 @@ import {
   Pencil,
   Play,
   Plus,
-  Shield,
   Sparkles,
   Square,
   Sun,
@@ -47,7 +46,6 @@ import {
   computeWeeklySummary,
 } from "../utils/weeklySummary.js";
 import { getWorkoutHeatmap, getWorkoutRecords } from "../utils/workoutStats.js";
-import { StrictAbortModal } from "./DisciplineSection.jsx";
 import FlipFocusTimer from "./FlipFocusTimer.jsx";
 import Modal from "./Modal.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
@@ -56,7 +54,6 @@ const PRESETS = [15, 25, 50, 90];
 const STAT_TYPES = [
   { value: "INT", label: "Trí tuệ" },
   { value: "STR", label: "Thể lực" },
-  { value: "DIS", label: "Kỷ luật" },
 ];
 const WORKOUT_UNITS = ["cái", "phút", "km"];
 const AMBIENT_MODES = [
@@ -156,7 +153,6 @@ function ExamTrendChart({ entries }) {
 export default function TrainTab({
   subTabTarget,
   state,
-  strictMode: strictModeProp,
   vaultLocked = false,
   timer,
   todayKey,
@@ -192,7 +188,6 @@ export default function TrainTab({
   const [newTagName, setNewTagName] = useState("");
   const [newTagStat, setNewTagStat] = useState("INT");
   const [isEarlyModalOpen, setIsEarlyModalOpen] = useState(false);
-  const [isAbortModalOpen, setIsAbortModalOpen] = useState(false);
   const [breakTimer, setBreakTimer] = useState(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const prevBreakStatusRef = useRef(null);
@@ -346,7 +341,6 @@ export default function TrainTab({
 
   const isStopwatch = timer.mode === "stopwatch";
   const isIdle = timer.status === "idle";
-  const strictMode = strictModeProp ?? state?.settings?.strictMode ?? true;
   const { status: timerStatus, targetEndTime, plannedMinutes } = timer;
   const {
     dailyLogs,
@@ -438,10 +432,6 @@ export default function TrainTab({
   };
 
   const requestCancelTimer = () => {
-    if (strictMode && (timerStatus === "running" || timerStatus === "paused")) {
-      setIsAbortModalOpen(true);
-      return;
-    }
     void onCancelTimer?.();
   };
 
@@ -710,15 +700,6 @@ export default function TrainTab({
               {label}
             </button>
           ))}
-        </div>
-      )}
-
-      {strictMode && (
-        <div className="flex justify-center">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/15 dark:text-rose-300">
-            <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
-            Chế độ Siết
-          </span>
         </div>
       )}
 
@@ -1962,13 +1943,6 @@ export default function TrainTab({
             </div>
           </div>
         </Modal>
-      )}
-
-      {isAbortModalOpen && !isIdle && (
-        <StrictAbortModal
-          onConfirm={(reason) => onCancelTimer?.(reason)}
-          onClose={() => setIsAbortModalOpen(false)}
-        />
       )}
     </div>
   );

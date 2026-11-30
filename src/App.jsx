@@ -13,6 +13,7 @@ import GlobalSearchModal from "./components/GlobalSearchModal.jsx";
 import HomeTab from "./components/HomeTab.jsx";
 import NotificationModal from "./components/NotificationModal.jsx";
 import SettingsModal from "./components/SettingsModal.jsx";
+import ShortcutImportModal from "./components/ShortcutImportModal.jsx";
 import ToastNotification from "./components/ToastNotification.jsx";
 import { useLifeOSStore } from "./hooks/useLifeOSStore.js";
 
@@ -20,6 +21,8 @@ const ScheduleTab = lazy(() => import("./components/ScheduleTab.jsx"));
 const TrainTab = lazy(() => import("./components/TrainTab.jsx"));
 const VaultTab = lazy(() => import("./components/VaultTab.jsx"));
 const HistoryTab = lazy(() => import("./components/HistoryTab.jsx"));
+import { parseTransactionUrlParams } from "./utils/bankMessageParser.js";
+import { formatDateKey } from "./utils/dateUtils.js";
 import {
   collectDueReminders,
   getNotificationPermission,
@@ -50,12 +53,26 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
+  const [shortcutImport, setShortcutImport] = useState(null);
   const [unlockedPinHash, setUnlockedPinHash] = useState(null);
   const [swUpdate, setSwUpdate] = useState(null);
   const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark);
   const { vaultPinHash } = store.state.settings;
   const vaultLocked =
     Boolean(vaultPinHash) && !isVaultUnlocked(vaultPinHash, unlockedPinHash);
+
+  useEffect(() => {
+    const consumeUrlImport = () => {
+      if (!window.location.search) return;
+      const parsed = parseTransactionUrlParams(window.location.search);
+      if (!parsed) return;
+      window.history.replaceState({}, "", window.location.pathname);
+      setShortcutImport(parsed);
+    };
+    consumeUrlImport();
+    window.addEventListener("popstate", consumeUrlImport);
+    return () => window.removeEventListener("popstate", consumeUrlImport);
+  }, []);
 
   useEffect(() => {
     if (unlockedPinHash !== null && unlockedPinHash !== vaultPinHash) {
@@ -190,7 +207,6 @@ export default function App() {
           <FocusDynamicIsland
             timer={store.timer}
             tags={store.state.tags}
-            strictMode={store.state.settings.strictMode ?? true}
             todayFocusMinutes={store.todayLog.focusMinutes || 0}
             todaySessionsCount={store.todayLog.focusSessions?.length || 0}
             sleepingSince={store.state.profile.sleepingSince}
@@ -244,8 +260,6 @@ export default function App() {
           >
           {activeTab === "home" && (
             <HomeTab
-              state={store.state}
-              strictMode={store.state.settings.strictMode ?? true}
               profile={store.state.profile}
               todayKey={store.todayKey}
               todayLog={store.todayLog}
@@ -276,9 +290,6 @@ export default function App() {
                   onPin: store.setCountdownPinned,
                   onDelete: store.deleteCountdown,
                 },
-                wellness: {
-                  onSetSupplement: store.setSupplement,
-                },
                 notes: {
                   notes: store.state.quickNotes,
                   onAdd: store.addQuickNote,
@@ -294,9 +305,6 @@ export default function App() {
               onMarkChoreDone={store.markChoreDone}
               onTogglePlan={store.toggleSchedulePlan}
               onSavePlan={store.saveSchedulePlan}
-              onLockCommitments={store.lockDailyCommitments}
-              onUpdateCommitmentStatus={store.updateCommitmentStatus}
-              onResolveYesterdayItem={store.resolveYesterdayItem}
               onOpenSchedule={() => navigate("schedule")}
               onOpenTimetable={() => navigate("schedule", "timetable")}
               onOpenTrain={() => navigate("train")}
@@ -340,7 +348,6 @@ export default function App() {
                 <TrainTab
                   subTabTarget={subTabTarget}
                   state={store.state}
-                  strictMode={store.state.settings.strictMode ?? true}
                   vaultLocked={vaultLocked}
                   timer={store.timer}
                   todayKey={store.todayKey}
@@ -376,6 +383,8 @@ export default function App() {
                   onAddTransaction={store.addTransaction}
                   onSaveTransaction={store.saveTransaction}
                   onDeleteTransaction={store.deleteTransaction}
+                  onSetWalletBalances={store.setWalletBalances}
+                  onTransferWalletFunds={store.transferWalletFunds}
                   onSaveDebt={store.saveDebt}
                   onToggleDebtSettled={store.toggleDebtSettled}
                   onDeleteDebt={store.deleteDebt}
@@ -442,6 +451,21 @@ export default function App() {
           onImportData={store.importData}
           onResetAllData={store.resetAllData}
         />
+
+        {shortcutImport && (
+          <ShortcutImportModal
+            initialData={shortcutImport}
+            showPasteInput={false}
+            todayKey={formatDateKey(new Date())}
+            walletBalances={store.state.walletBalances}
+            vaultLocked={vaultLocked}
+            vaultPinHash={vaultPinHash}
+            onUnlockVault={() => setUnlockedPinHash(vaultPinHash)}
+            onSaveTransaction={store.saveTransaction}
+            onSetWalletBalances={store.setWalletBalances}
+            onClose={() => setShortcutImport(null)}
+          />
+        )}
       </div>
     </StorageErrorContext.Provider>
   );

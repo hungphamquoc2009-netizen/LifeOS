@@ -1,56 +1,10 @@
 import { useState } from "react";
-import {
-  CalendarPlus,
-  ChevronDown,
-  NotebookPen,
-  Plus,
-  Trash2,
-} from "lucide-react";
-import { SUPPLEMENT_SLOTS } from "../utils/seedData.js";
-import NeonCheckbox from "./NeonCheckbox.jsx";
+import { CalendarPlus, ChevronDown, NotebookPen, Plus, Trash2 } from "lucide-react";
 
 const button =
   "inline-flex min-h-10 shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-300 px-2.5 text-xs font-semibold text-zinc-800 hover:border-sky-500/60 disabled:opacity-40 dark:border-[#3f3f46] dark:text-zinc-200 dark:hover:border-sky-400/60";
 const card =
   "rounded-3xl border border-zinc-200 bg-white px-3.5 dark:border-[#27272A] dark:bg-[#18181B]";
-
-export function WellnessCard({ log, onSetSupplement }) {
-  const supplementCount = SUPPLEMENT_SLOTS.filter(
-    (slot) => log.supplements[slot],
-  ).length;
-  return (
-    <section
-      aria-labelledby="wellness-heading"
-      className={`${card} flex min-h-12 flex-wrap items-center justify-between gap-2 py-2`}
-    >
-      <div className="flex items-center gap-2">
-        <h2
-          id="wellness-heading"
-          className="text-sm font-bold text-zinc-900 dark:text-zinc-100"
-        >
-          Vi chất
-        </h2>
-        <span className="font-mono text-xs font-medium text-zinc-600 dark:text-zinc-400">
-          {supplementCount}/2
-        </span>
-      </div>
-      <div className="flex items-center gap-2">
-        {SUPPLEMENT_SLOTS.map((slot) => (
-          <label
-            key={slot}
-            className="flex min-h-10 cursor-pointer items-center gap-2 rounded-xl bg-zinc-100 px-2.5 py-1 text-sm text-zinc-800 dark:bg-[#09090B] dark:text-zinc-100"
-          >
-            <NeonCheckbox
-              checked={log.supplements[slot]}
-              onChange={(checked) => onSetSupplement(slot, checked)}
-            />
-            <span>{slot === "noon" ? "Trưa" : "Tối"}</span>
-          </label>
-        ))}
-      </div>
-    </section>
-  );
-}
 
 export function QuickNotesCard({
   notes,

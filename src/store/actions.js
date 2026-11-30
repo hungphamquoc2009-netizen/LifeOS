@@ -11,6 +11,7 @@ import {
   STREAK_FREEZE_PRICE,
 } from "../utils/gameMath.js";
 import { getWorkoutRecords, normalizeWorkoutKey } from "../utils/workoutStats.js";
+import { normalizeSePayPayload } from "../utils/bankMessageParser.js";
 import { advanceDay, award, logFor } from "./progress.js";
 import { idleTimer, recordFocus, focusActions } from "./focus.js";
 import {
@@ -78,6 +79,7 @@ function saveEntry(
   draft,
   managedFields,
   items = ctx.state[name],
+  beforeSave,
 ) {
   const existing = id == null ? null : items.find((item) => item.id === id);
   if (id != null && !existing) return warn(ctx, "Mục này đã bị xóa.");
@@ -99,6 +101,7 @@ function saveEntry(
   }
   if (schema.validate && !schema.validate(item))
     return warn(ctx, "Ngày trong tháng không hợp lệ.");
+  if (beforeSave && !beforeSave(item, existing)) return false;
   if (existing) Object.assign(existing, item);
   else items.push(item);
   return true;
@@ -147,6 +150,29 @@ function removeAndNotify(ctx, items, id, message, collection, extra = {}) {
   });
   return removed;
 }
+
+function applyBalanceDelta(walletBalances, account, type, amount, direction = 1) {
+  const signed = (type === "income" ? amount : -amount) * direction;
+  const balance = Math.max(0, (walletBalances[account] || 0) + signed);
+  if (!Number.isSafeInteger(balance)) return false;
+  walletBalances[account] = balance;
+  return true;
+}
+
+function appendWalletTransaction(ctx, item) {
+  const { walletBalances, transactions } = ctx.state;
+  const { account, type, amount } = item;
+  if (!applyBalanceDelta(walletBalances, account, type, amount)) {
+    warn(ctx, "Số dư ví vượt giới hạn.");
+    return false;
+  }
+  transactions.push(item);
+  return true;
+}
+
+const isWalletAccount = (value) => value === "cash" || value === "bank";
+const SEPAY_TRANSACTION_PREFIX = "sepay:";
+const MAX_RECENT_BANK_TX_IDS = 500;
 
 const VALID_ID = (v) =>
   typeof v === "string" &&
@@ -637,27 +663,113 @@ const handlers = {
     return handlers.saveTransaction(ctx, null, draft);
   },
   saveTransaction(ctx, id, draft) {
-    saveAndNotify(
+    const { transactions, walletBalances } = ctx.state;
+    const updated = saveEntry(
       ctx,
       "transactions",
       id,
       draft,
-      draft?.type === "income" ? "Đã ghi khoản thu." : "Đã ghi khoản chi.",
-      "Đã cập nhật giao dịch.",
       (existing) => ({
         createdAt: existing?.createdAt ?? ctx.iso,
         dateKey: draft.dateKey ?? existing?.dateKey ?? ctx.calendarDate,
+        account: draft.account === undefined ? entrySchemas.transactions.defaults.account : draft.account,
       }),
+      transactions,
+      (item, existing) => {
+        const next = { ...walletBalances };
+        if (
+          (existing && !applyBalanceDelta(next, existing.account, existing.type, existing.amount, -1)) ||
+          !applyBalanceDelta(next, item.account, item.type, item.amount)
+        )
+          return warn(ctx, "Số dư ví vượt giới hạn.");
+        ctx.state.walletBalances = next;
+        return true;
+      },
     );
+    if (!updated) return;
+    if (id != null) return feedback(ctx, "Đã cập nhật giao dịch.", "tick");
+    feedback(ctx, draft.type === "income" ? "Đã ghi khoản thu." : "Đã ghi khoản chi.");
   },
-  deleteTransaction: (ctx, id) =>
+  deleteTransaction(ctx, id) {
+    const { transactions, walletBalances } = ctx.state;
+    const item = transactions.find((row) => row.id === id);
+    if (!item) return;
+    if (!applyBalanceDelta(walletBalances, item.account, item.type, item.amount, -1))
+      return warn(ctx, "Số dư ví vượt giới hạn.");
+    if (item.id.startsWith(SEPAY_TRANSACTION_PREFIX)) {
+      const externalId = item.id.slice(SEPAY_TRANSACTION_PREFIX.length);
+      if (!ctx.state.deletedBankTxIds.includes(externalId))
+        ctx.state.deletedBankTxIds.push(externalId);
+    }
     removeAndNotify(
       ctx,
-      ctx.state.transactions,
+      transactions,
       id,
       "Đã xóa giao dịch.",
       "transactions",
-    ),
+    );
+  },
+  setWalletBalances(ctx, draft) {
+    const { cash, bank } = draft ?? {};
+    if (!Number.isSafeInteger(cash) || cash < 0 || !Number.isSafeInteger(bank) || bank < 0)
+      return warn(ctx, "Số dư phải là số nguyên không âm.");
+    ctx.state.walletBalances = { cash, bank };
+    feedback(ctx, "Đã cập nhật số dư ví.", "success");
+  },
+  transferWalletFunds(ctx, draft) {
+    const { from, to, amount } = draft ?? {};
+    if (!isWalletAccount(from) || !isWalletAccount(to) || from === to || !isPositiveInteger(amount))
+      return warn(ctx, "Thông tin chuyển tiền không hợp lệ.");
+    const { walletBalances } = ctx.state;
+    if (walletBalances[from] < amount)
+      return warn(ctx, "Số dư nguồn không đủ để chuyển.");
+    if (!applyBalanceDelta(walletBalances, to, "income", amount))
+      return warn(ctx, "Số dư ví vượt giới hạn.");
+    walletBalances[from] -= amount;
+    feedback(ctx, "Đã chuyển tiền giữa hai ví.", "success");
+  },
+  syncBankTransactions(ctx, rawPayload) {
+    if (!Array.isArray(rawPayload?.transactions ?? rawPayload))
+      return warn(ctx, "Dữ liệu SePay trả về không hợp lệ.");
+    const incoming = normalizeSePayPayload(rawPayload, ctx.calendarDate);
+    const { transactions, syncedBankTxIds, deletedBankTxIds, walletBalances } = ctx.state;
+    // Transaction IDs and deletion records survive eviction from the recent ID list.
+    const seen = new Set([...syncedBankTxIds, ...deletedBankTxIds]);
+    for (const { id } of transactions) {
+      if (id.startsWith(SEPAY_TRANSACTION_PREFIX))
+        seen.add(id.slice(SEPAY_TRANSACTION_PREFIX.length));
+    }
+
+    const newTransactions = [];
+    const newExternalIds = [];
+    const nextBalances = { ...walletBalances };
+    for (const { externalId, type, amount, title, category, dateKey } of incoming) {
+      if (seen.has(externalId)) continue;
+      if (!applyBalanceDelta(nextBalances, "bank", type, amount))
+        return warn(ctx, "Số dư ví vượt giới hạn.");
+      newTransactions.push({
+        id: SEPAY_TRANSACTION_PREFIX + externalId,
+        account: "bank",
+        type,
+        amount,
+        title,
+        category,
+        dateKey,
+        createdAt: ctx.iso,
+      });
+      newExternalIds.push(externalId);
+      seen.add(externalId);
+    }
+    const latest = incoming.at(-1);
+    if (latest && latest.accumulatedBalance !== null)
+      nextBalances.bank = latest.accumulatedBalance;
+
+    ctx.state.walletBalances = nextBalances;
+    ctx.state.transactions = transactions.concat(newTransactions);
+    ctx.state.syncedBankTxIds = syncedBankTxIds.concat(newExternalIds).slice(-MAX_RECENT_BANK_TX_IDS);
+    ctx.state.lastBankSyncAt = ctx.iso;
+    feedback(ctx, "Đã đồng bộ SePay: " + newTransactions.length + " giao dịch mới.", "success");
+  },
   saveDebt(ctx, id, draft) {
     saveAndNotify(
       ctx,
@@ -679,11 +791,11 @@ const handlers = {
   toggleDebtSettled(ctx, id, recordTransaction = false) {
     const item = ctx.state.debts.find((entry) => entry.id === id);
     if (!item) return;
-    item.settled = !item.settled;
-    item.settledAt = item.settled ? ctx.iso : null;
-    if (recordTransaction && item.settled) {
-      ctx.state.transactions.push({
+    const settled = !item.settled;
+    if (recordTransaction && settled) {
+      const recorded = appendWalletTransaction(ctx, {
         id: ctx.id + "-debt-tx",
+        account: entrySchemas.transactions.defaults.account,
         type: item.direction === "lent" ? "income" : "expense",
         amount: item.amount,
         category: "other",
@@ -694,7 +806,10 @@ const handlers = {
         dateKey: ctx.calendarDate,
         createdAt: ctx.iso,
       });
+      if (!recorded) return;
     }
+    item.settled = settled;
+    item.settledAt = settled ? ctx.iso : null;
     feedback(
       ctx,
       item.settled ? "Đã đánh dấu đã trả." : "Đã hoàn tác khoản vay mượn.",
@@ -723,10 +838,10 @@ const handlers = {
       return warn(ctx, "Số tiền điều chỉnh không hợp lệ.");
     const nextSaved = Math.max(0, goal.savedAmount + delta);
     const appliedDelta = nextSaved - goal.savedAmount;
-    goal.savedAmount = nextSaved;
     if (recordTransaction && appliedDelta !== 0) {
-      ctx.state.transactions.push({
+      const recorded = appendWalletTransaction(ctx, {
         id: ctx.id + "-goal-tx",
+        account: entrySchemas.transactions.defaults.account,
         type: appliedDelta > 0 ? "expense" : "income",
         amount: Math.abs(appliedDelta),
         category: "other",
@@ -737,7 +852,9 @@ const handlers = {
         dateKey: ctx.calendarDate,
         createdAt: ctx.iso,
       });
+      if (!recorded) return;
     }
+    goal.savedAmount = nextSaved;
     feedback(
       ctx,
       delta >= 0 ? "Đã nạp thêm vào quỹ." : "Đã rút bớt từ quỹ.",
@@ -953,14 +1070,20 @@ const handlers = {
       }
     } else if (Object.hasOwn(entrySchemas, collection)) {
       const schema = entrySchemas[collection];
+      const restored = collection === "transactions" && item.account === undefined
+        ? { ...item, account: schema.defaults.account }
+        : item;
       if (
-        !Object.entries(schema.fields).every(([k, test]) => test(item[k])) ||
-        (schema.validate && !schema.validate(item))
+        !Object.entries(schema.fields).every(([k, test]) => test(restored[k])) ||
+        (schema.validate && !schema.validate(restored))
       )
         return warn(ctx, "Dữ liệu hoàn tác không hợp lệ.");
       const target = ctx.state[collection];
-      if (!target.some((row) => row.id === item.id))
-        target.push(structuredClone(item));
+      if (!target.some((row) => row.id === item.id)) {
+        if (collection === "transactions") {
+          if (!appendWalletTransaction(ctx, structuredClone(restored))) return;
+        } else target.push(structuredClone(restored));
+      }
     } else {
       return warn(ctx, "Không thể hoàn tác mục này.");
     }

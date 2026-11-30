@@ -56,6 +56,10 @@ function fields(value, rules, label) {
   for (const [key, test] of Object.entries(rules))
     requireValue(test(value[key]), label + "." + key);
 }
+function normalizeBankTxIds(value, label) {
+  requireValue(Array.isArray(value) && value.every(string), label);
+  return [...new Set(value.map((id) => id.trim()).filter(Boolean))];
+}
 function rows(array, rules, name, defaults = {}) {
   requireValue(Array.isArray(array), name);
   const seen = new Set();
@@ -173,6 +177,7 @@ export const entrySchemas = {
     },
   },
   transactions: {
+    defaults: { account: "cash" },
     fields: {
       type: oneOf("expense", "income"),
       amount: isPositiveInteger,
@@ -185,6 +190,7 @@ export const entrySchemas = {
         "other",
       ),
       title: nonBlankText,
+      account: oneOf("cash", "bank"),
       dateKey: day,
       createdAt: timestamp,
     },
@@ -430,6 +436,20 @@ export function normalizeBackup(input, today, calendarDate = today) {
     requireValue(record(input.settings), "settings");
   const profile = { ...seed.profile, ...input.profile };
   const settings = { ...seed.settings, ...input.settings };
+  const walletBalances = input.walletBalances === undefined
+    ? seed.walletBalances
+    : input.walletBalances;
+  fields(walletBalances, { cash: number, bank: number }, "walletBalances");
+  const syncedBankTxIds = normalizeBankTxIds(
+    input.syncedBankTxIds === undefined ? seed.syncedBankTxIds : input.syncedBankTxIds,
+    "syncedBankTxIds",
+  );
+  const deletedBankTxIds = normalizeBankTxIds(
+    input.deletedBankTxIds === undefined ? seed.deletedBankTxIds : input.deletedBankTxIds,
+    "deletedBankTxIds",
+  );
+  const lastBankSyncAt = input.lastBankSyncAt ?? seed.lastBankSyncAt;
+  requireValue(nullable(isoTimestamp)(lastBankSyncAt), "lastBankSyncAt");
   fields(
     profile,
     {
@@ -524,6 +544,10 @@ export function normalizeBackup(input, today, calendarDate = today) {
     tasks,
     rewards,
     redemptions,
+    walletBalances: { cash: walletBalances.cash, bank: walletBalances.bank },
+    syncedBankTxIds,
+    deletedBankTxIds,
+    lastBankSyncAt,
     ...Object.fromEntries(
       Object.keys(entrySchemas)
         .filter((name) => name !== "workouts")

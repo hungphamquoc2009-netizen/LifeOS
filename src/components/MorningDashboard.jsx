@@ -29,8 +29,7 @@ import { getPlansForDate, isPlanCompletedOn } from "../utils/scheduleUtils.js";
 import { TIMETABLE_DAYS } from "../utils/seedData.js";
 import CheckInStreak from "./CheckInStreak.jsx";
 import CountdownCard from "./CountdownCard.jsx";
-import { QuickNotesCard, WellnessCard } from "./DailyTools.jsx";
-import DisciplineSection, { SleepCurfewBanner } from "./DisciplineSection.jsx";
+import { QuickNotesCard } from "./DailyTools.jsx";
 import HomeEnergySlider from "./HomeEnergySlider.jsx";
 import Modal from "./Modal.jsx";
 import NeonCheckbox from "./NeonCheckbox.jsx";
@@ -505,8 +504,6 @@ function TodayPlansCard({
 }
 
 export default function MorningDashboard({
-  state,
-  strictMode,
   name,
   sleepingSince = null,
   todayKey,
@@ -529,9 +526,6 @@ export default function MorningDashboard({
   onMarkChoreDone,
   onTogglePlan,
   onSavePlan,
-  onLockCommitments,
-  onUpdateCommitmentStatus,
-  onResolveYesterdayItem,
   onOpenSchedule,
   onOpenTimetable,
   timetable,
@@ -697,14 +691,6 @@ export default function MorningDashboard({
         )}
       </section>
 
-      <SleepCurfewBanner
-        strictMode={strictMode ?? state?.settings?.strictMode ?? true}
-        sleepCurfewHour={state?.settings?.sleepCurfewHour ?? 23}
-        now={now}
-        sleepingSince={sleepingSince}
-        onStartSleep={onStartSleep}
-      />
-
       <section
         aria-label="Thao tác nhanh"
         className="grid grid-cols-2 min-[360px]:grid-cols-4 gap-2"
@@ -779,35 +765,6 @@ export default function MorningDashboard({
         ? [timetableCard, todayPlansCard]
         : [todayPlansCard, timetableCard]}
 
-      <DisciplineSection
-        state={
-          state || {
-            settings: {
-              strictMode: strictMode ?? true,
-              dailyFocusTargetMinutes: 90,
-              sleepCurfewHour: 23,
-            },
-            profile: { sleepingSince },
-            schedulePlans,
-            deadlines,
-            transactions: [],
-            dailyLogs: { ...(dailyLogs || {}), [activeTodayKey]: todayLog },
-          }
-        }
-        strictMode={strictMode}
-        todayKey={activeTodayKey}
-        todayLog={todayLog}
-        now={now}
-        todayPlans={todayPlans}
-        deadlines={deadlines}
-        sleepingSince={sleepingSince}
-        showCurfewBanner={false}
-        onStartSleep={onStartSleep}
-        onLockCommitments={onLockCommitments}
-        onUpdateCommitmentStatus={onUpdateCommitmentStatus}
-        onResolveYesterdayItem={onResolveYesterdayItem}
-      />
-
       <SmartHints
         now={now}
         todayKey={activeTodayKey}
@@ -837,7 +794,6 @@ export default function MorningDashboard({
       />
 
       <QuickNotesCard {...dailyTools.notes} />
-      <WellnessCard {...dailyTools.wellness} log={todayLog} />
 
       <CountdownCard {...dailyTools.countdown} today={formatDateKey(now)} />
       <WeatherCard now={now} weather={weather} periods={periods} />
