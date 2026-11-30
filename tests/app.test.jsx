@@ -45,14 +45,18 @@ const quickNotes = () =>
     element.textContent.includes("Ghi nhanh"),
   ).parentElement;
 const waitUntil = async (predicate) => {
-  for (let i = 0; i < 200; i += 1) {
+  const limit = vi.isFakeTimers() ? 2000 : 500;
+  for (let i = 0; i < limit; i += 1) {
     if (predicate()) return;
     await act(async () => {
-      await new Promise((resolve) =>
-        typeof setImmediate === "function"
-          ? setImmediate(resolve)
-          : queueMicrotask(resolve),
-      );
+      await new Promise((resolve) => {
+        if (vi.isFakeTimers()) {
+          if (typeof setImmediate === "function") setImmediate(resolve);
+          else queueMicrotask(resolve);
+        } else {
+          setTimeout(resolve, 10);
+        }
+      });
       await settle();
     });
   }
@@ -422,14 +426,14 @@ test.each(["IndexedDB", "localStorage"])("Home and Schedule use the fixed Class 
     'section[aria-labelledby="fixed-timetable-heading"]',
   );
   expect(tkbSection.textContent).toContain("Thời khóa biểu · Lớp 12A10");
-  expect(tkbSection.textContent).toContain("29");
+  expect(tkbSection.textContent).toContain("35");
   expect(tkbSection.textContent).toContain("(Nghỉ)");
   const chart = tkbSection.querySelector('[aria-label="Số tiết học theo ngày"]');
   expect(
     [...chart.querySelectorAll("button")].map((button) =>
       Number(button.getAttribute("aria-label").match(/(\d+) tiết học$/)[1]),
     ),
-  ).toEqual([4, 8, 5, 4, 8, 0, 0]);
+  ).toEqual([5, 8, 5, 6, 9, 2, 0]);
   await click(chart.querySelectorAll("button")[2]);
   expect(tkbSection.textContent.match(/Tiếng Anh/g)).toHaveLength(2);
 
@@ -441,6 +445,10 @@ test.each(["IndexedDB", "localStorage"])("Home and Schedule use the fixed Class 
   expect(tkbSection.textContent).toContain("GD địa phương");
   expect(tkbSection.textContent).toContain("GDQP");
   expect(tkbSection.textContent).toContain("Phòng B4.28");
+  expect(tkbSection.textContent).toContain("Học IELTS");
+  expect(tkbSection.textContent).toContain("Học thêm Vật Lý");
+  expect(tkbSection.textContent).toContain("Học thêm Lý");
+  expect(tkbSection.textContent).toContain("Học thêm Toán");
 });
 test("Home shows recent cached Hanoi weather and retains it when refresh fails offline", async () => {
   await unmountApp();
@@ -4286,4 +4294,61 @@ test("Home prioritizes Quick Actions and TodayPlans before collapsed DisciplineS
   expect(notifDialog.textContent).toContain(
     "Lưu ý: Nhắc nhở web chỉ tự kiểm tra khi ứng dụng đang mở hoặc khi bạn mở lại ứng dụng; trình duyệt không thể tự reo báo thức khi đã đóng hẳn app.",
   );
+});
+
+test("Home TimetableCard switches to the next day once today's last lesson has ended", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+  // Monday 11:05: school ended, but Học IELTS (20:00-21:30) remains -> stays on Monday
+  vi.setSystemTime(new Date(2026, 10, 30, 11, 5));
+  await renderApp();
+
+  const timetableCard = () =>
+    container.querySelector('section[aria-labelledby="timetable-heading"]');
+  expect(timetableCard().textContent).toContain("Thời khóa biểu hôm nay");
+  expect(timetableCard().textContent).toContain("Học IELTS");
+  expect(timetableCard().textContent).toContain("Sắp tới");
+
+  // Monday 21:30: Học IELTS ended -> switches to Tuesday
+  await act(async () => {
+    vi.setSystemTime(new Date(2026, 10, 30, 21, 30));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  });
+  expect(timetableCard().textContent).toContain("Thời khóa biểu ngày mai · Thứ Ba");
+  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 21:30)");
+  expect(timetableCard().textContent).toContain("GD địa phương");
+  expect(timetableCard().textContent).not.toContain("Đang diễn ra");
+  expect(timetableCard().textContent).not.toContain("Sắp tới");
+
+  // Tuesday 12:00: morning done, but afternoon (13:30-17:05) remains -> stays on Tuesday
+  await act(async () => {
+    vi.setSystemTime(new Date(2026, 11, 1, 12, 0));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  });
+  expect(timetableCard().textContent).toContain("Thời khóa biểu hôm nay");
+  expect(timetableCard().textContent).not.toContain("Thời khóa biểu ngày mai");
+  expect(timetableCard().textContent).toContain("Sắp tới");
+
+  // Tuesday 17:05: last lesson (GD địa phương) ended -> switches to Wednesday
+  await act(async () => {
+    vi.setSystemTime(new Date(2026, 11, 1, 17, 5));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  });
+  expect(timetableCard().textContent).toContain("Thời khóa biểu ngày mai · Thứ Tư");
+  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 17:05)");
+
+  // Saturday 19:30: last extra class (Học thêm Toán 18:00-19:30) ended -> switches to Sunday (Nghỉ)
+  await act(async () => {
+    vi.setSystemTime(new Date(2026, 11, 5, 19, 30));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  });
+  expect(timetableCard().textContent).toContain(
+    "Thời khóa biểu ngày mai · Chủ Nhật (Nghỉ)",
+  );
+  expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 19:30)");
 });

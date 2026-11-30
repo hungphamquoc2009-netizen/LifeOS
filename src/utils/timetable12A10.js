@@ -27,38 +27,98 @@ export const FIXED_TIMETABLE_WEEK = {
     label: "Thứ Hai",
     morning: ["Trải nghiệm", "Trải nghiệm", "Tiếng Anh", "Văn", null],
     afternoon: [null, null, null, null],
+    extra: [
+      {
+        id: "12a10-mon-extra-1",
+        subject: "Học IELTS",
+        startTime: "20:00",
+        endTime: "21:30",
+        note: "Tối · Học thêm",
+      },
+    ],
   },
   tue: {
     label: "Thứ Ba",
     morning: ["Văn", "Văn", "Hóa", "Sinh", null],
     afternoon: ["Toán", "Tin", "Hóa", "GD địa phương"],
+    extra: [],
   },
   wed: {
     label: "Thứ Tư",
     morning: ["Hóa", "Tiếng Anh", "Tiếng Anh", "Lịch sử", "Trải nghiệm"],
     afternoon: [null, null, null, null],
+    extra: [],
   },
   thu: {
     label: "Thứ Năm",
     morning: ["Toán", "Toán", "Lý", "Lý", null],
     afternoon: [null, null, null, null],
+    extra: [
+      {
+        id: "12a10-thu-extra-1",
+        subject: "Học thêm Toán",
+        startTime: "14:15",
+        endTime: "15:45",
+        note: "Chiều · Học thêm",
+      },
+      {
+        id: "12a10-thu-extra-2",
+        subject: "Học thêm Vật Lý",
+        startTime: "20:00",
+        endTime: "21:30",
+        note: "Tối · Học thêm",
+      },
+    ],
   },
   fri: {
     label: "Thứ Sáu",
     morning: ["Sinh", "Tin", "Toán", "Lý", null],
     afternoon: ["GDQP", "Lịch sử", "Thể dục", "Thể dục"],
+    extra: [
+      {
+        id: "12a10-fri-extra-1",
+        subject: "Học IELTS",
+        startTime: "18:00",
+        endTime: "19:30",
+        note: "Tối · Học thêm",
+      },
+    ],
   },
   sat: {
     label: "Thứ Bảy",
     morning: [],
     afternoon: [],
+    extra: [
+      {
+        id: "12a10-sat-extra-1",
+        subject: "Học thêm Lý",
+        startTime: "15:00",
+        endTime: "16:30",
+        note: "Chiều · Học thêm",
+      },
+      {
+        id: "12a10-sat-extra-2",
+        subject: "Học thêm Toán",
+        startTime: "18:00",
+        endTime: "19:30",
+        note: "Tối · Học thêm",
+      },
+    ],
   },
   sun: {
     label: "Chủ Nhật",
     morning: [],
     afternoon: [],
+    extra: [],
   },
 };
+
+export function isExtraLesson(lesson) {
+  return (
+    String(lesson?.id || "").includes("-extra-") ||
+    String(lesson?.note || "").includes("Học thêm")
+  );
+}
 
 function buildSessionLessons(dayKey, sessionKey, subjects, slots, sessionLabel, room) {
   return subjects
@@ -99,7 +159,14 @@ export function createFixedTimetable12A10() {
         "Chiều",
         FIXED_TIMETABLE_ROOMS.afternoon,
       );
-      return [dayKey, [...morning, ...afternoon]];
+      const extra = (config.extra || []).map((item) => ({
+        id: item.id,
+        subject: item.subject,
+        startTime: item.startTime,
+        endTime: item.endTime,
+        note: item.note || "Học thêm",
+      }));
+      return [dayKey, [...morning, ...afternoon, ...extra]];
     }),
   );
 }

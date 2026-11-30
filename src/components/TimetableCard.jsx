@@ -2,7 +2,9 @@ import { CalendarDays, Lock } from "lucide-react";
 import {
   FIXED_TIMETABLE_CLASS,
   FIXED_TIMETABLE_ROOMS,
+  FIXED_TIMETABLE_WEEK,
   TIMETABLE_DAYS,
+  isExtraLesson,
 } from "../utils/timetable12A10.js";
 
 const sortLessons = (lessons) =>
@@ -12,6 +14,9 @@ const smallButton =
   "inline-flex min-h-9 shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-300 px-2.5 text-xs font-semibold text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:text-zinc-200 dark:hover:border-violet-400/60";
 
 function extractPeriodLabel(lesson) {
+  if (isExtraLesson(lesson)) {
+    return lesson.startTime >= "18:00" ? "Tối" : "Chiều";
+  }
   const noteMatch = lesson.note?.match(/Tiết\s+\d+/i);
   if (noteMatch) return noteMatch[0];
   const idMatch = lesson.id?.match(/-t(\d+)$/i);
@@ -72,17 +77,56 @@ export default function TimetableCard({
   timetable,
   onOpenFullTimetable,
 }) {
-  const day = TIMETABLE_DAYS[(now.getDay() + 6) % 7];
-  const lessons = sortLessons(timetable?.[day] || []);
-  const active = lessons.find(
-    (lesson) => lesson.startTime <= time && time < lesson.endTime,
+  const clock =
+    time ||
+    `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const todayIndex = (now.getDay() + 6) % 7;
+  const todayDayKey = TIMETABLE_DAYS[todayIndex];
+  const todayLessons = sortLessons(timetable?.[todayDayKey] || []);
+  const lastTodayEndTime = todayLessons.reduce(
+    (latest, lesson) =>
+      lesson?.endTime && lesson.endTime > latest ? lesson.endTime : latest,
+    "",
   );
-  const next = active ?? lessons.find((lesson) => time < lesson.startTime);
+  const finishedTodaySchool =
+    todayLessons.length > 0 &&
+    Boolean(lastTodayEndTime) &&
+    clock >= lastTodayEndTime;
 
-  const morningLessons = lessons.filter((lesson) => lesson.startTime < "12:30");
-  const afternoonLessons = lessons.filter(
+  const displayDayIndex = finishedTodaySchool
+    ? (todayIndex + 1) % 7
+    : todayIndex;
+  const displayDayKey = TIMETABLE_DAYS[displayDayIndex];
+  const displayDayLabel = FIXED_TIMETABLE_WEEK[displayDayKey]?.label || "";
+  const lessons = finishedTodaySchool
+    ? sortLessons(timetable?.[displayDayKey] || [])
+    : todayLessons;
+
+  const active = finishedTodaySchool
+    ? null
+    : lessons.find(
+        (lesson) => lesson.startTime <= clock && clock < lesson.endTime,
+      );
+  const next = finishedTodaySchool
+    ? null
+    : (active ?? lessons.find((lesson) => clock < lesson.startTime));
+
+  const schoolLessons = lessons.filter((lesson) => !isExtraLesson(lesson));
+  const morningLessons = schoolLessons.filter(
+    (lesson) => lesson.startTime < "12:30",
+  );
+  const afternoonLessons = schoolLessons.filter(
     (lesson) => lesson.startTime >= "12:30",
   );
+  const extraLessons = lessons.filter((lesson) => isExtraLesson(lesson));
+
+  const headingText = finishedTodaySchool
+    ? lessons.length
+      ? `Thời khóa biểu ngày mai · ${displayDayLabel}`
+      : `Thời khóa biểu ngày mai · ${displayDayLabel} (Nghỉ)`
+    : lessons.length
+      ? "Thời khóa biểu hôm nay"
+      : "Thời khóa biểu hôm nay · Nghỉ học";
 
   return (
     <section
@@ -100,11 +144,7 @@ export default function TimetableCard({
             className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300"
             aria-hidden="true"
           />
-          <span className="min-w-0 break-words">
-            {lessons.length
-              ? "Thời khóa biểu hôm nay"
-              : "Thời khóa biểu hôm nay · Nghỉ học"}
-          </span>
+          <span className="min-w-0 break-words">{headingText}</span>
         </h2>
         <div className="flex items-center gap-1.5">
           <span className="inline-flex items-center gap-1 rounded-lg bg-violet-500/10 px-2 py-1 text-[11px] font-bold text-violet-700 dark:text-violet-300">
@@ -122,6 +162,15 @@ export default function TimetableCard({
           )}
         </div>
       </div>
+
+      {finishedTodaySchool && (
+        <p className="mt-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+          Đã học xong hôm nay (hết tiết lúc {lastTodayEndTime})
+          {lessons.length
+            ? " · Đang hiện lịch ngày mai"
+            : " · Ngày mai nghỉ học"}
+        </p>
+      )}
 
       {lessons.length > 0 && (
         <div className="mt-3 space-y-3">
@@ -141,9 +190,19 @@ export default function TimetableCard({
               activeLesson={active}
             />
           ) : (
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Chiều ({FIXED_TIMETABLE_ROOMS.afternoon}): Nghỉ
-            </p>
+            schoolLessons.length > 0 && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Chiều ({FIXED_TIMETABLE_ROOMS.afternoon}): Nghỉ
+              </p>
+            )
+          )}
+          {extraLessons.length > 0 && (
+            <SessionBlock
+              title="Học thêm"
+              lessons={extraLessons}
+              nextLesson={next}
+              activeLesson={active}
+            />
           )}
         </div>
       )}

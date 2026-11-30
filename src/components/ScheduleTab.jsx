@@ -1051,7 +1051,12 @@ function SessionPeriodList({ label, room, subjects, slots }) {
 
 function FixedDayPeriods({ dayKey }) {
   const config = FIXED_TIMETABLE_WEEK[dayKey];
-  if (!config || (!config.morning.length && !config.afternoon.length)) {
+  const hasSchool = Boolean(
+    config && (config.morning.length > 0 || config.afternoon.length > 0),
+  );
+  const extra = config?.extra || [];
+
+  if (!config || (!hasSchool && extra.length === 0)) {
     return (
       <p className="text-xs u213-muted">
         Cuối tuần · Nghỉ học.
@@ -1060,18 +1065,47 @@ function FixedDayPeriods({ dayKey }) {
   }
   return (
     <div className="space-y-2.5">
-      <SessionPeriodList
-        label="Sáng"
-        room={FIXED_TIMETABLE_ROOMS.morning}
-        subjects={config.morning}
-        slots={FIXED_MORNING_SLOTS}
-      />
-      <SessionPeriodList
-        label="Chiều"
-        room={FIXED_TIMETABLE_ROOMS.afternoon}
-        subjects={config.afternoon}
-        slots={FIXED_AFTERNOON_SLOTS}
-      />
+      {hasSchool && (
+        <>
+          <SessionPeriodList
+            label="Sáng"
+            room={FIXED_TIMETABLE_ROOMS.morning}
+            subjects={config.morning}
+            slots={FIXED_MORNING_SLOTS}
+          />
+          <SessionPeriodList
+            label="Chiều"
+            room={FIXED_TIMETABLE_ROOMS.afternoon}
+            subjects={config.afternoon}
+            slots={FIXED_AFTERNOON_SLOTS}
+          />
+        </>
+      )}
+      {extra.length > 0 && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide u213-muted">
+            Học thêm
+          </p>
+          <ul className="space-y-1">
+            {extra.map((item) => (
+              <li
+                key={item.id}
+                className="u213-row flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 font-mono text-[11px] font-bold u213-muted">
+                    {item.startTime >= "18:00" ? "Tối" : "Chiều"}
+                  </span>
+                  <span className="font-semibold u213-ink">{item.subject}</span>
+                </span>
+                <span className="font-mono text-[11px] u213-muted">
+                  {item.startTime} – {item.endTime}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -1736,10 +1770,16 @@ export default function ScheduleTab({
               <strong className="u213-ink">Chiều ({FIXED_TIMETABLE_ROOMS.afternoon}):</strong>{" "}
               13:30 · Tiết 2→3 nghỉ 15p, còn lại nghỉ 10p
             </p>
+            <p>
+              <strong className="u213-ink">Học thêm (90p/buổi):</strong>{" "}
+              T2 20:00 IELTS · T5 14:15 Toán, 20:00 Vật Lý · T6 18:00 IELTS · T7 15:00 Lý, 18:00 Toán
+            </p>
           </div>
 
           <div className="space-y-2.5">
-            {["mon", "tue", "wed", "thu", "fri"].map((dayKey) => {
+            {TIMETABLE_DAYS.filter(
+              (dayKey) => dayKey !== "sun" || (timetable[dayKey]?.length ?? 0) > 0,
+            ).map((dayKey) => {
               const info = FIXED_TIMETABLE_WEEK[dayKey];
               const count = timetable[dayKey]?.length ?? 0;
               return (

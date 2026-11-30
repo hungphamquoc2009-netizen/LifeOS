@@ -852,7 +852,7 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
   const { timetable } = fresh(at(28)).state;
   assert.equal(
     Object.values(timetable).reduce((sum, items) => sum + items.length, 0),
-    29,
+    35,
   );
   assert.deepEqual(
     timetable.mon.map((l) => [l.subject, l.startTime, l.endTime]),
@@ -861,6 +861,7 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
       ["Trải nghiệm", "08:30", "09:15"],
       ["Tiếng Anh", "09:25", "10:10"],
       ["Văn", "10:20", "11:05"],
+      ["Học IELTS", "20:00", "21:30"],
     ],
   );
   assert.deepEqual(
@@ -893,6 +894,8 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
       ["Toán", "08:30", "09:15"],
       ["Lý", "09:25", "10:10"],
       ["Lý", "10:20", "11:05"],
+      ["Học thêm Toán", "14:15", "15:45"],
+      ["Học thêm Vật Lý", "20:00", "21:30"],
     ],
   );
   assert.deepEqual(
@@ -906,9 +909,16 @@ test("default timetable encodes Class 12A10 fixed schedule with exact morning an
       ["Lịch sử", "14:25", "15:10"],
       ["Thể dục", "15:25", "16:10"],
       ["Thể dục", "16:20", "17:05"],
+      ["Học IELTS", "18:00", "19:30"],
     ],
   );
-  assert.deepEqual(timetable.sat, []);
+  assert.deepEqual(
+    timetable.sat.map((l) => [l.subject, l.startTime, l.endTime]),
+    [
+      ["Học thêm Lý", "15:00", "16:30"],
+      ["Học thêm Toán", "18:00", "19:30"],
+    ],
+  );
   assert.deepEqual(timetable.sun, []);
 });
 test("normalizes a missing legacy list and settings, rejects malformed collections and nested rows", () => {
@@ -2178,7 +2188,7 @@ test("device reminder settings validate, normalize old backups, and collectDueRe
   const digest = buildDailyDigestBody(preview);
   assert.ok(digest.includes("1 deadline"));
   assert.ok(digest.includes("1 kế hoạch"));
-  assert.ok(digest.includes("4 tiết học"));
+  assert.ok(digest.includes("5 tiết học"));
   assert.ok(digest.includes("1 việc định kỳ"));
   assert.ok(digest.includes("1 sinh nhật"));
 });
