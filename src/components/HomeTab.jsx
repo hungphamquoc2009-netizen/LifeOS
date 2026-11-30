@@ -3,10 +3,12 @@ import MorningDashboard from "./MorningDashboard.jsx";
 import ThemeSwitch from "./ThemeSwitch.jsx";
 
 export default function HomeTab({
+  state,
   profile,
   todayKey,
   todayLog,
   dailyLogs,
+  strictMode = true,
   isDark = false,
   onToggleTheme,
   notificationsActive = false,
@@ -21,7 +23,11 @@ export default function HomeTab({
   onMarkChoreDone,
   onTogglePlan,
   onSavePlan,
+  onLockCommitments,
+  onUpdateCommitmentStatus,
+  onResolveYesterdayItem,
   onOpenSchedule,
+  onOpenTimetable,
   onOpenTrain,
   onStartSleep,
   onEndSleep,
@@ -29,13 +35,11 @@ export default function HomeTab({
   onSaveReflection,
   timetable,
   onCheckIn,
-  onSaveLesson,
-  onDeleteLesson,
   onOpenSettings,
   onOpenSearch,
 }) {
   return (
-    <div className="space-y-3 px-4 pb-6 pt-3">
+    <div className="space-y-2.5 px-4 pb-6 pt-3">
       <header className="flex items-center justify-between gap-3">
         <p className="font-extrabold tracking-tight text-zinc-900 dark:text-zinc-100">
           LifeOS
@@ -77,6 +81,8 @@ export default function HomeTab({
       </header>
 
       <MorningDashboard
+        state={state}
+        strictMode={strictMode}
         name={profile.name}
         sleepingSince={profile.sleepingSince}
         todayKey={todayKey}
@@ -99,10 +105,12 @@ export default function HomeTab({
         onMarkChoreDone={onMarkChoreDone}
         onTogglePlan={onTogglePlan}
         onSavePlan={onSavePlan}
+        onLockCommitments={onLockCommitments}
+        onUpdateCommitmentStatus={onUpdateCommitmentStatus}
+        onResolveYesterdayItem={onResolveYesterdayItem}
         onOpenSchedule={onOpenSchedule}
+        onOpenTimetable={onOpenTimetable}
         timetable={timetable}
-        onSaveLesson={onSaveLesson}
-        onDeleteLesson={onDeleteLesson}
       />
     </div>
   );

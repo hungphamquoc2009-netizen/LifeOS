@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { Moon, Sun } from "lucide-react";
 import { elapsedAt, remainingAt } from "../store/focus.js";
 import { MIN_EARLY_COMPLETE_MINUTES } from "../utils/gameMath.js";
+import { StrictAbortModal } from "./DisciplineSection.jsx";
 import Modal from "./Modal.jsx";
 import "./FocusDynamicIsland.css";
 
-const ACTIVITIES = ["timer", "session", "sleep"];
+const ACTIVITIES = ["timer", "sleep"];
 const SIZE = {
   c: [206, 36, 18],
   te: [316, 84, 42],
-  me: [316, 160, 46],
   ce: [316, 84, 42],
   oe: [316, 84, 42],
 };
@@ -34,27 +34,27 @@ function fmtMinutes(minutes) {
 export default function FocusDynamicIsland({
   timer,
   tags = [],
-  todayFocusMinutes = 0,
-  todaySessionsCount = 0,
+  strictMode = true,
   sleepingSince = null,
   todaySleepMinutes = 0,
   onStartTimer,
   onPauseTimer,
   onCancelTimer,
   onCompleteTimerEarly,
-  onSelectTag,
   onStartSleep,
   onEndSleep,
 }) {
-  const [act, setAct] = useState(() =>
-    timer.status === "idle" && sleepingSince ? 2 : 0,
-  );
+  const isRunning = timer.status === "running";
+  const isIdle = timer.status === "idle";
+  const preferredActivity = isRunning ? 0 : isIdle && sleepingSince ? 1 : null;
+  const [act, setAct] = useState(preferredActivity ?? 0);
   const [expanded, setExpanded] = useState(false);
   const [pressed, setPressed] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [liveNotice, setLiveNotice] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isEarlyModalOpen, setIsEarlyModalOpen] = useState(false);
+  const [isAbortModalOpen, setIsAbortModalOpen] = useState(false);
 
   const rootRef = useRef(null);
   const atRef = useRef(null);
@@ -62,11 +62,11 @@ export default function FocusDynamicIsland({
   const tapRef = useRef(null);
   const dragRef = useRef(null);
   const swipedRef = useRef(false);
-  const tagInfoRef = useRef(null);
   const didMountRef = useRef(false);
 
-  const isRunning = timer.status === "running";
-  const isIdle = timer.status === "idle";
+  useEffect(() => {
+    if (preferredActivity !== null) setAct(preferredActivity);
+  }, [preferredActivity]);
 
   useEffect(() => {
     if (!isRunning && !sleepingSince) return undefined;
@@ -97,17 +97,11 @@ export default function FocusDynamicIsland({
     : 0;
 
   const activeTag = tags.find((t) => t.id === timer.tagId) || tags[0];
-  const activeIndex = Math.max(
-    0,
-    tags.findIndex((t) => t.id === activeTag?.id),
-  );
-
   const activityKey = () => {
     const mode = ACTIVITIES[act];
     if (mode === "sleep") {
       return `${sleepingSince ? "o" : "c"}${expanded ? "e" : "c"}`;
     }
-    if (mode === "session") return `m${expanded ? "e" : "c"}`;
     return `t${expanded ? "e" : "c"}`;
   };
 
@@ -119,8 +113,6 @@ export default function FocusDynamicIsland({
     let base;
     if (mode === "timer") {
       base = `${isStopwatch ? "Đồng hồ bấm giờ" : "Đồng hồ tập trung"} ${fmtSeconds(displaySeconds)}`;
-    } else if (mode === "session") {
-      base = `Nhãn ${activeTag?.name || "Tập trung"}, hôm nay ${todayFocusMinutes} phút`;
     } else if (sleepingSince) {
       base = `Đang ngủ ${fmtSeconds(sleepSeconds)}`;
     } else {
@@ -160,25 +152,6 @@ export default function FocusDynamicIsland({
     // Announce only when activity, expanded state, or sleep mode changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [act, expanded, sleepingSince]);
-
-  const animateTagChange = () => {
-    const el = tagInfoRef.current;
-    if (!el?.animate || reducedMotion()) return;
-    el.animate(
-      [
-        { opacity: 0, transform: "translateY(6px)", filter: "blur(3px)" },
-        { opacity: 1, transform: "none", filter: "blur(0)" },
-      ],
-      { duration: 360, easing: "cubic-bezier(0.3, 1.3, 0.5, 1)" },
-    );
-  };
-
-  const stepTag = (delta) => {
-    if (!isIdle || tags.length <= 1) return;
-    const nextIndex = (activeIndex + delta + tags.length) % tags.length;
-    animateTagChange();
-    onSelectTag?.(tags[nextIndex].id);
-  };
 
   const handleTapKeyDown = (event) => {
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -283,6 +256,14 @@ export default function FocusDynamicIsland({
       return;
     }
     void onCompleteTimerEarly?.();
+  };
+
+  const requestCancelTimer = () => {
+    if (strictMode && !isIdle) {
+      setIsAbortModalOpen(true);
+      return;
+    }
+    void onCancelTimer?.();
   };
 
   return (
@@ -410,7 +391,7 @@ export default function FocusDynamicIsland({
                       data-a="cancel"
                       aria-label="Hủy phiên"
                       onClick={(e) =>
-                        handleTimerAction(e, () => onCancelTimer?.())
+                        handleTimerAction(e, requestCancelTimer)
                       }
                     >
                       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -427,120 +408,6 @@ export default function FocusDynamicIsland({
                 <b className="u459-tt u459-org">
                   {fmtSeconds(displaySeconds)}
                 </b>
-              </div>
-            </div>
-
-            {/* Compact Session / Tag */}
-            <div
-              className={`u459-v u459-cp${currentKey === "mc" ? " is-on" : ""}`}
-              data-v="mc"
-              aria-hidden={currentKey !== "mc"}
-            >
-              <span
-                className={`u459-art${activeIndex % 2 === 1 ? " is-b" : ""}`}
-                aria-hidden="true"
-              />
-              <span className="u459-eq" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-                <i />
-              </span>
-            </div>
-
-            {/* Expanded Session / Tag */}
-            <div
-              className={`u459-v u459-mx${currentKey === "me" ? " is-on" : ""}`}
-              data-v="me"
-              aria-hidden={currentKey !== "me"}
-            >
-              <div className="u459-mt">
-                <span
-                  className={`u459-art is-lg${
-                    activeIndex % 2 === 1 ? " is-b" : ""
-                  }`}
-                  aria-hidden="true"
-                />
-                <span className="u459-mi" ref={tagInfoRef}>
-                  <b>{activeTag?.name || "Tập trung"}</b>
-                  <small>
-                    Hôm nay: {todayFocusMinutes}p · {todaySessionsCount} phiên
-                  </small>
-                </span>
-                <span className="u459-eq" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                </span>
-              </div>
-
-              <div className="u459-pg" aria-hidden="true">
-                <small className="u459-p0">{fmtSeconds(elapsedSeconds)}</small>
-                <span className="u459-bar">
-                  <i
-                    style={{
-                      "--u459-p": `${(progressRatio * 100).toFixed(2)}%`,
-                    }}
-                  />
-                </span>
-                <small className="u459-p1">
-                  {isStopwatch ? "Bấm giờ" : `-${fmtSeconds(remainingSeconds)}`}
-                </small>
-              </div>
-
-              <div className="u459-ctl">
-                <button
-                  type="button"
-                  tabIndex={currentKey === "me" ? 0 : -1}
-                  disabled={!isIdle || tags.length <= 1}
-                  data-a="prev"
-                  aria-label="Nhãn trước"
-                  onClick={() => stepTag(-1)}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      className="u459-fl"
-                      d="M3.5 6.6v10.8c0 .6.6.9 1.1.6l7.4-5.2v4.6c0 .6.6.9 1.1.6l7.6-5.4c.4-.3.4-.9 0-1.2L13.1 6c-.5-.3-1.1 0-1.1.6v4.6L4.6 6c-.5-.3-1.1 0-1.1.6Z"
-                    />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  tabIndex={currentKey === "me" ? 0 : -1}
-                  data-a="play"
-                  className="is-big"
-                  aria-label={isRunning ? "Tạm dừng đồng hồ" : "Chạy đồng hồ"}
-                  onClick={() =>
-                    isRunning ? onPauseTimer?.() : onStartTimer?.()
-                  }
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      className="u459-fl"
-                      d={
-                        isRunning
-                          ? "M7 5h3.2v14H7zM13.8 5H17v14h-3.2z"
-                          : "M8 5.6v12.8c0 .6.6.9 1.1.6l9.9-6.4c.5-.3.5-.9 0-1.2L9.1 5c-.5-.3-1.1 0-1.1.6Z"
-                      }
-                    />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  tabIndex={currentKey === "me" ? 0 : -1}
-                  disabled={!isIdle || tags.length <= 1}
-                  data-a="next"
-                  aria-label="Nhãn tiếp theo"
-                  onClick={() => stepTag(1)}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      className="u459-fl"
-                      d="M3.5 6.6v10.8c0 .6.6.9 1.1.6l7.4-5.2v4.6c0 .6.6.9 1.1.6l7.6-5.4c.4-.3.4-.9 0-1.2L13.1 6c-.5-.3-1.1 0-1.1.6v4.6L4.6 6c-.5-.3-1.1 0-1.1.6Z"
-                    />
-                  </svg>
-                </button>
               </div>
             </div>
 
@@ -671,7 +538,7 @@ export default function FocusDynamicIsland({
                 type="button"
                 onClick={() => {
                   setIsEarlyModalOpen(false);
-                  void onCancelTimer?.();
+                  requestCancelTimer();
                 }}
                 className="inline-flex min-h-10 items-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white hover:bg-rose-500"
               >
@@ -680,6 +547,13 @@ export default function FocusDynamicIsland({
             </div>
           </div>
         </Modal>
+      )}
+
+      {isAbortModalOpen && !isIdle && (
+        <StrictAbortModal
+          onConfirm={(reason) => onCancelTimer?.(reason)}
+          onClose={() => setIsAbortModalOpen(false)}
+        />
       )}
     </>
   );

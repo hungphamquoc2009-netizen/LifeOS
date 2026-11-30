@@ -14,6 +14,7 @@ import { notice, warn } from "./feedback.js";
 
 export const validMinutes = (v) => Number.isInteger(v) && v >= 1 && v <= 180;
 export const validMode = (v) => v === "countdown" || v === "stopwatch";
+const MAX_STOPWATCH_MINUTES = 480;
 
 export function idleTimer(
   tagId,
@@ -204,7 +205,21 @@ export const focusActions = {
     Object.assign(ctx.timer, { status: "paused", targetEndTime: null });
     ctx.sound = "tick";
   },
-  cancelTimer(ctx) {
+  cancelTimer(ctx, abortReason) {
+    if (ctx.timer.status !== "idle" && typeof abortReason === "string" && abortReason.trim()) {
+      const tag = ctx.state.tags.find((item) => item.id === ctx.timer.tagId) || ctx.state.tags[0];
+      logFor(ctx.state, ctx.day).abortedFocusSessions.push({
+        id: ctx.id + "-abort",
+        tagId: tag.id,
+        tagName: tag.name,
+        minutesElapsed: Math.floor(elapsedAt(ctx.timer, ctx.now) / 60000),
+        plannedMinutes: ctx.timer.plannedMinutes,
+        mode: ctx.timer.mode,
+        reason: abortReason.trim(),
+        abortedAt: ctx.iso,
+      });
+      notice(ctx, "Đã ghi nhận phá phiên tập trung.", "warning");
+    }
     ctx.timer = idleTimer(
       ctx.timer.tagId,
       ctx.timer.plannedMinutes,
@@ -215,9 +230,13 @@ export const focusActions = {
   },
   completeTimerEarly(ctx) {
     if (ctx.timer.status === "idle") return;
-    const minutes = Math.floor(elapsedAt(ctx.timer, ctx.now) / 60000);
+    const isStopwatch = ctx.timer.mode === "stopwatch";
+    const elapsedMinutes = Math.floor(elapsedAt(ctx.timer, ctx.now) / 60000);
+    const minutes = isStopwatch
+      ? Math.min(elapsedMinutes, MAX_STOPWATCH_MINUTES)
+      : elapsedMinutes;
     if (minutes < MIN_EARLY_COMPLETE_MINUTES)
       return warn(ctx, "Chưa đủ 5 phút để lưu phiên tập trung.");
-    recordFocus(ctx, minutes, ctx.timer.mode === "stopwatch", ctx.now);
+    recordFocus(ctx, minutes, isStopwatch, ctx.now);
   },
 };

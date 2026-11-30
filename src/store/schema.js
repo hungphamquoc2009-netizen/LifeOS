@@ -2,8 +2,8 @@ import { migrateAwards } from "./migrateAwards.js";
 import {
   createInitialState,
   createEmptyDailyLog,
-  TIMETABLE_DAYS,
 } from "../utils/seedData.js";
+import { createFixedTimetable12A10 } from "../utils/timetable12A10.js";
 import {
   isBirthdayDate,
   isDateKey as day,
@@ -19,6 +19,8 @@ const string = (v) => typeof v === "string";
 export const nonBlankText = (v) => string(v) && Boolean(v.trim());
 export const isPositiveInteger = (v) => number(v) && v > 0;
 export const isBudgetPeriodDays = (v) => isPositiveInteger(v) && v <= 3650;
+export const isDailyFocusTarget = (v) => number(v) && v >= 15 && v <= 600;
+export const isSleepCurfewHour = (v) => number(v) && v >= 20 && v <= 23;
 export const isReminderLeadMinutes = (v) => number(v) && v <= 120;
 export const isWaterGoal = isPositiveInteger;
 export const isTheme = (v) => ["dark", "light", "system"].includes(v);
@@ -84,6 +86,7 @@ export const schedulePlanDefaults = {
   completed: false,
   repeat: "none",
   completedDates: [],
+  carriedDays: 0,
 };
 const schedulePlanFields = {
   title: nonBlankText,
@@ -94,13 +97,14 @@ const schedulePlanFields = {
   location: string,
   note: string,
   completed: bool,
+  carriedDays: number,
   repeat: (repeat) => repeat === "none" || isRecurringFrequency(repeat),
   completedDates: (v) =>
     Array.isArray(v) && v.every(day) && new Set(v).size === v.length,
 };
 export function isSchedulePlan(plan) {
   if (!record(plan)) return false;
-  const candidate = { repeat: "none", completedDates: [], ...plan };
+  const candidate = { repeat: "none", completedDates: [], carriedDays: 0, ...plan };
   if (
     !Object.entries(schedulePlanFields).every(([key, test]) =>
       test(candidate[key]),
@@ -114,38 +118,6 @@ export function isSchedulePlan(plan) {
   }
   return true;
 }
-export function isTimetableLesson(lesson) {
-  return (
-    record(lesson) &&
-    string(lesson.subject) &&
-    Boolean(lesson.subject.trim()) &&
-    clockTime(lesson.startTime) &&
-    clockTime(lesson.endTime) &&
-    lesson.startTime < lesson.endTime &&
-    string(lesson.note)
-  );
-}
-
-function normalizeTimetable(value) {
-  requireValue(record(value), "timetable");
-  requireValue(
-    Object.keys(value).every((key) => TIMETABLE_DAYS.includes(key)),
-    "timetable",
-  );
-  return Object.fromEntries(
-    TIMETABLE_DAYS.map((key) => {
-      const label = `timetable.${key}`;
-      const lessons = rows(
-        Object.hasOwn(value, key) ? value[key] : [],
-        {},
-        label,
-      );
-      requireValue(lessons.every(isTimetableLesson), label);
-      return [key, lessons];
-    }),
-  );
-}
-
 const oneOf =
   (...values) =>
   (value) =>
@@ -321,12 +293,46 @@ function normalizeLog(value, key) {
       sleepMinutes: number,
       sleepStartAt: nullable(timestamp),
       sleepEndAt: nullable(timestamp),
+      sleepCurfewMet: nullable(bool),
       waterCups: number,
       waterRewarded: bool,
+      commitmentsLocked: bool,
     },
     key,
   );
+  if (log.disciplineTargets !== null)
+    fields(
+      log.disciplineTargets,
+      {
+        focusTarget: isDailyFocusTarget,
+        sleepCurfewHour: isSleepCurfewHour,
+        dailyBudget: isPositiveInteger,
+      },
+      key + ".disciplineTargets",
+    );
   log.workouts = normalizeEntries("workouts", log.workouts, key + ".workouts");
+  requireValue(Array.isArray(log.commitments) && log.commitments.length <= 3, key + ".commitments");
+  log.commitments = rows(log.commitments, {
+    title: nonBlankText,
+    status: oneOf("pending", "done", "failed"),
+    failReason: string,
+    carriedDays: number,
+  }, key + ".commitments");
+  log.abortedFocusSessions = rows(log.abortedFocusSessions, {
+    tagId: id,
+    tagName: string,
+    minutesElapsed: number,
+    plannedMinutes: number,
+    mode: oneOf("countdown", "stopwatch"),
+    reason: nonBlankText,
+    abortedAt: timestamp,
+  }, key + ".abortedFocusSessions");
+  log.droppedTasks = rows(log.droppedTasks, {
+    title: nonBlankText,
+    sourceDate: day,
+    reason: nonBlankText,
+    droppedAt: timestamp,
+  }, key + ".droppedTasks");
   for (const name of ["supplements", "bedtimeChecklist"]) {
     const defaults = emptyLog[name];
     requireValue(record(log[name]), key + "." + name);
@@ -444,6 +450,9 @@ export function normalizeBackup(input, today, calendarDate = today) {
     {
       resetHour: (h) => number(h) && h <= 6,
       soundEnabled: bool,
+      strictMode: bool,
+      dailyFocusTargetMinutes: isDailyFocusTarget,
+      sleepCurfewHour: isSleepCurfewHour,
       notificationsEnabled: bool,
       reminderLeadMinutes: isReminderLeadMinutes,
       minimumViableMode: bool,
@@ -549,10 +558,7 @@ export function normalizeBackup(input, today, calendarDate = today) {
       requireValue(plans.every(isSchedulePlan), "schedulePlans");
       return plans;
     })(),
-    timetable:
-      input.timetable === undefined
-        ? seed.timetable
-        : normalizeTimetable(input.timetable),
+    timetable: createFixedTimetable12A10(),
     prepLists: normalizePrepLists(
       input.prepLists === undefined ? seed.prepLists : input.prepLists,
     ),

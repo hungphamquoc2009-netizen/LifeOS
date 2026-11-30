@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Flag,
   GraduationCap,
+  Info,
   Repeat,
   Send,
   Smartphone,
@@ -161,7 +162,7 @@ export default function NotificationModal({
 
   return (
     <Modal label="Thông báo nhắc nhở" onClose={onClose} centered>
-      <div className="w-full max-w-md rounded-3xl border border-zinc-200 bg-white p-5 text-zinc-900 shadow-2xl dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#FAFAFA]">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-5 text-zinc-900 shadow-2xl dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#FAFAFA]">
         <div className="mb-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <BellRing
@@ -218,6 +219,13 @@ export default function NotificationModal({
               />
             </button>
           </div>
+
+          <p className="flex items-start gap-2 rounded-2xl border border-zinc-200 bg-zinc-50/80 px-3 py-2.5 text-xs leading-relaxed text-zinc-600 dark:border-[#27272A] dark:bg-[#09090B]/70 dark:text-zinc-400">
+            <Info size={14} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            <span>
+              Lưu ý: Nhắc nhở web chỉ tự kiểm tra khi ứng dụng đang mở hoặc khi bạn mở lại ứng dụng; trình duyệt không thể tự reo báo thức khi đã đóng hẳn app.
+            </span>
+          </p>
 
           {showIosPwaTip && (
             <p className="flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-900 dark:text-amber-200">

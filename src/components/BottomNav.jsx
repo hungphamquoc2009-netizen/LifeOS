@@ -1,4 +1,4 @@
-﻿import { CalendarRange, Home, Timer, Wallet } from "lucide-react";
+﻿import { CalendarRange, History, Home, Timer, Wallet } from "lucide-react";
 import "./BottomNav.css";
 
 const TABS = [
@@ -6,6 +6,7 @@ const TABS = [
   { id: "schedule", label: "Kế hoạch", icon: CalendarRange },
   { id: "train", label: "Rèn luyện", icon: Timer },
   { id: "vault", label: "Ví & Kho", icon: Wallet },
+  { id: "history", label: "Lịch sử", icon: History },
 ];
 
 export default function BottomNav({

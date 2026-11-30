@@ -1,3 +1,10 @@
+import {
+  TIMETABLE_DAYS,
+  createFixedTimetable12A10,
+} from "./timetable12A10.js";
+
+export { TIMETABLE_DAYS };
+
 export const DEFAULT_TAGS = [
   { id: "tag-math", name: "Toán", stat: "INT", color: "#3B82F6" },
   { id: "tag-physics", name: "Vật Lý", stat: "INT", color: "#06B6D4" },
@@ -61,7 +68,6 @@ export const DEFAULT_REWARDS = [
   },
 ];
 
-export const TIMETABLE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 export const SUPPLEMENT_SLOTS = ["noon", "evening"];
 export const BEDTIME_STEPS = {
   phone: "Cất điện thoại",
@@ -69,53 +75,16 @@ export const BEDTIME_STEPS = {
   alarm: "Đặt báo thức",
 };
 
-const sampleLessons = [
-  [
-    ["Toán", "07:30", "08:15"],
-    ["Ngữ văn", "08:25", "09:10"],
-  ],
-  [
-    ["Tiếng Anh", "07:30", "08:15"],
-    ["Vật lý", "08:25", "09:10"],
-  ],
-  [
-    ["Hóa học", "07:30", "08:15"],
-    ["Toán", "08:25", "09:10"],
-  ],
-  [
-    ["Ngữ văn", "07:30", "08:15"],
-    ["Tin học", "09:20", "10:05"],
-  ],
-  [
-    ["Sinh học", "07:30", "08:15"],
-    ["Tiếng Anh", "08:25", "09:10"],
-  ],
-  [["Thể dục", "08:00", "08:45"]],
-  [],
-];
-
-function createDefaultTimetable() {
-  return Object.fromEntries(
-    TIMETABLE_DAYS.map((day, index) => [
-      day,
-      sampleLessons[index].map(
-        ([subject, startTime, endTime], lessonIndex) => ({
-          id: `sample-${day}-${lessonIndex + 1}`,
-          subject,
-          startTime,
-          endTime,
-          note: "",
-        }),
-      ),
-    ]),
-  );
-}
-
 export function createEmptyDailyLog() {
   return {
     focusMinutes: 0,
     focusByTag: {},
     focusSessions: [],
+    commitments: [],
+    commitmentsLocked: false,
+    disciplineTargets: null,
+    abortedFocusSessions: [],
+    droppedTasks: [],
     habitAwards: {},
     taskAwards: {},
     completedHabitIds: [],
@@ -125,6 +94,7 @@ export function createEmptyDailyLog() {
     sleepMinutes: 0,
     sleepStartAt: null,
     sleepEndAt: null,
+    sleepCurfewMet: null,
     workouts: [],
     waterCups: 0,
     waterRewarded: false,
@@ -160,6 +130,9 @@ export function createInitialState(todayKey) {
     settings: {
       theme: DEFAULT_THEME,
       resetHour: 4,
+      strictMode: true,
+      dailyFocusTargetMinutes: 90,
+      sleepCurfewHour: 23,
       soundEnabled: true,
       notificationsEnabled: false,
       reminderLeadMinutes: 15,
@@ -188,7 +161,7 @@ export function createInitialState(todayKey) {
     vaultNotes: [],
     examLogs: [],
     prepLists: [],
-    timetable: createDefaultTimetable(),
+    timetable: createFixedTimetable12A10(),
     dailyLogs: {
       [todayKey]: createEmptyDailyLog(),
     },

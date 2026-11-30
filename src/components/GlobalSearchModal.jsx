@@ -5,6 +5,7 @@ import {
   CalendarRange,
   Flag,
   HandCoins,
+  Lock,
   Repeat,
   Search,
   X,
@@ -22,7 +23,13 @@ function normalizeText(value) {
     .trim();
 }
 
-export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }) {
+export default function GlobalSearchModal({
+  isOpen,
+  state,
+  vaultLocked = false,
+  onNavigate,
+  onClose,
+}) {
   const [query, setQuery] = useState("");
 
   const results = useMemo(() => {
@@ -64,35 +71,37 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
       }
     }
 
-    for (const note of state.vaultNotes || []) {
-      const hay = normalizeText(
-        `${note.title} ${note.content || ""} ${note.url || ""}`,
-      );
-      if (hay.includes(q)) {
-        items.push({
-          key: `note-${note.id}`,
-          tab: "vault",
-          subTab: "notes",
-          badge: "Kho lưu trữ",
-          title: note.title,
-          meta: note.content ? note.content.slice(0, 60) : "Ghi chú kho",
-          Icon: Archive,
-        });
+    if (!vaultLocked) {
+      for (const note of state.vaultNotes || []) {
+        const hay = normalizeText(
+          `${note.title} ${note.content || ""} ${note.url || ""}`,
+        );
+        if (hay.includes(q)) {
+          items.push({
+            key: `note-${note.id}`,
+            tab: "vault",
+            subTab: "notes",
+            badge: "Kho lưu trữ",
+            title: note.title,
+            meta: note.content ? note.content.slice(0, 60) : "Ghi chú kho",
+            Icon: Archive,
+          });
+        }
       }
-    }
 
-    for (const debt of state.debts || []) {
-      const hay = normalizeText(`${debt.person} ${debt.note || ""} ${debt.amount}`);
-      if (hay.includes(q)) {
-        items.push({
-          key: `debt-${debt.id}`,
-          tab: "vault",
-          subTab: "wallet",
-          badge: "Vay mượn",
-          title: `${debt.direction === "lent" ? "Cho mượn" : "Đang vay"}: ${debt.person}`,
-          meta: `${Number(debt.amount || 0).toLocaleString("vi-VN")}₫${debt.note ? ` · ${debt.note}` : ""}`,
-          Icon: HandCoins,
-        });
+      for (const debt of state.debts || []) {
+        const hay = normalizeText(`${debt.person} ${debt.note || ""} ${debt.amount}`);
+        if (hay.includes(q)) {
+          items.push({
+            key: `debt-${debt.id}`,
+            tab: "vault",
+            subTab: "wallet",
+            badge: "Vay mượn",
+            title: `${debt.direction === "lent" ? "Cho mượn" : "Đang vay"}: ${debt.person}`,
+            meta: `${Number(debt.amount || 0).toLocaleString("vi-VN")}₫${debt.note ? ` · ${debt.note}` : ""}`,
+            Icon: HandCoins,
+          });
+        }
       }
     }
 
@@ -127,7 +136,7 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
     }
 
     return items.slice(0, 30);
-  }, [query, state]);
+  }, [query, state, vaultLocked]);
 
   if (!isOpen) return null;
 
@@ -164,6 +173,13 @@ export default function GlobalSearchModal({ isOpen, state, onNavigate, onClose }
             className="w-full rounded-2xl border border-zinc-300 bg-zinc-50 py-2.5 pl-9 pr-3 text-sm text-zinc-900 focus:border-violet-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
           />
         </label>
+
+        {vaultLocked && (
+          <p className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-200">
+            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Kết quả Ví &amp; Kho đang ẩn do khóa PIN.</span>
+          </p>
+        )}
 
         {query.trim() ? (
           results.length ? (

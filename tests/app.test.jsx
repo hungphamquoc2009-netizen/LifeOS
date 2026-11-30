@@ -9,10 +9,12 @@ import { exclusive, transact, STORAGE_KEY } from "../src/store/storage.js";
 import { addDaysToKey, getLogicalDateKey } from "../src/utils/dateUtils.js";
 import { hashVaultPin } from "../src/utils/pinHash.js";
 import { createEmptyDailyLog } from "../src/utils/seedData.js";
+import { createFixedTimetable12A10 } from "../src/utils/timetable12A10.js";
 import { watchForUpdate } from "../src/utils/pwaUpdate.js";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import * as ambientSound from "../src/utils/ambientSound.js";
+import * as soundUtils from "../src/utils/sound.js";
 
 let root;
 let container;
@@ -42,11 +44,34 @@ const quickNotes = () =>
   [...container.querySelectorAll("summary")].find((element) =>
     element.textContent.includes("Ghi nhanh"),
   ).parentElement;
-const click = (el) =>
-  act(async () => {
+const waitUntil = async (predicate) => {
+  for (let i = 0; i < 200; i += 1) {
+    if (predicate()) return;
+    await act(async () => {
+      await new Promise((resolve) =>
+        typeof setImmediate === "function"
+          ? setImmediate(resolve)
+          : queueMicrotask(resolve),
+      );
+      await settle();
+    });
+  }
+};
+const waitForTabLoaded = () =>
+  waitUntil(() => {
+    const main = container?.querySelector("main");
+    if (!main) return true;
+    return ![...main.children].some(
+      (node) => node.textContent.trim() === "Đang tải…",
+    );
+  });
+const click = async (el) => {
+  await act(async () => {
     el.click();
     await settle();
   });
+  await waitForTabLoaded();
+};
 const setInput = (el, value) =>
   act(async () => {
     Object.getOwnPropertyDescriptor(
@@ -54,6 +79,12 @@ const setInput = (el, value) =>
       "value",
     ).set.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const clearDatabase = () =>
+  new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase("lifeos-coordination");
+    request.onsuccess = resolve;
+    request.onerror = () => reject(request.error);
   });
 beforeEach(async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -66,11 +97,7 @@ beforeEach(async () => {
     this.open = false;
   };
   localStorage.clear();
-  await new Promise((resolve, reject) => {
-    const request = indexedDB.deleteDatabase("lifeos-coordination");
-    request.onsuccess = resolve;
-    request.onerror = () => reject(request.error);
-  });
+  await clearDatabase();
   container = document.createElement("div");
   document.body.append(container);
   await renderApp();
@@ -103,13 +130,14 @@ test("a storage event updates Home without losing an unsubmitted quick note", as
   expect(container.querySelector("h1").textContent).toBe("Tên từ tab khác");
   expect(input.value).toBe("Đang soạn");
 });
-test("the app renders 4 main tabs and Home orders cards by priority ending with WeatherCard", async () => {
+test("the app renders 5 main tabs ending with Lịch sử and Home orders cards by priority ending with WeatherCard", async () => {
   const navButtons = [...container.querySelectorAll("nav button")];
   expect(navButtons.map((button) => button.textContent.trim())).toEqual([
     "Home",
     "Kế hoạch",
     "Rèn luyện",
     "Ví & Kho",
+    "Lịch sử",
   ]);
   expect(navButtons[0].getAttribute("aria-current")).toBe("page");
   expect(container.querySelector("main").id).toBe("home");
@@ -143,19 +171,34 @@ test("the app renders 4 main tabs and Home orders cards by priority ending with 
   expect(container.textContent).not.toContain("1-Minute Review");
 
   await click(navButtons[1]);
+  await waitUntil(() =>
+    container.textContent.includes("Kế hoạch & Lịch trình"),
+  );
   expect(navButtons[1].getAttribute("aria-current")).toBe("page");
   expect(container.querySelector("main").id).toBe("schedule");
   expect(container.textContent).toContain("Kế hoạch & Lịch trình");
 
   await click(navButtons[2]);
+  await waitUntil(() =>
+    container.textContent.includes("Rèn luyện & Tập trung"),
+  );
   expect(navButtons[2].getAttribute("aria-current")).toBe("page");
   expect(container.querySelector("main").id).toBe("train");
   expect(container.textContent).toContain("Rèn luyện & Tập trung");
 
   await click(navButtons[3]);
+  await waitUntil(() =>
+    container.textContent.includes("Ví & Kho lưu trữ"),
+  );
   expect(navButtons[3].getAttribute("aria-current")).toBe("page");
   expect(container.querySelector("main").id).toBe("vault");
   expect(container.textContent).toContain("Ví & Kho lưu trữ");
+
+  await click(navButtons[4]);
+  await waitUntil(() => container.textContent.includes("bản ghi"));
+  expect(navButtons[4].getAttribute("aria-current")).toBe("page");
+  expect(container.querySelector("main").id).toBe("history");
+  expect(container.textContent).toContain("bản ghi");
 });
 
 test("Schedule tab creates, toggles, edits and deletes a schedule plan", async () => {
@@ -173,8 +216,10 @@ test("Schedule tab creates, toggles, edits and deletes a schedule plan", async (
   await click(navButton("Kế hoạch"));
   await click(button("Thêm kế hoạch"));
   await setInput(field("title"), "Ôn tập Toán");
+  await click(button("+ Giờ"));
   await setInput(field("startTime"), "19:30");
   await setInput(field("endTime"), "21:00");
+  await click(button("+ Địa điểm & Ghi chú"));
   await setInput(field("location"), "Bàn học");
   await click(button("Lưu kế hoạch"));
 
@@ -324,33 +369,78 @@ test("Home shows the saved check-in streak and awards a full-week badge on the s
   expect(badge()).toBeNull();
   expect(checkInButton()).toBeDefined();
 });
-test("the Home timetable editor saves, edits and removes a lesson", async () => {
-  const button = (label) =>
-    [...container.querySelectorAll("button")].find(
-      (b) => b.textContent.trim() === label,
-    );
-  const field = (name) =>
-    container.querySelector(`dialog input[name="${name}"]`);
-  await click(button("Sửa lịch"));
-  const day = container.querySelector("dialog select").value;
-  await click(button("Thêm môn"));
-  await setInput(field("subject"), "Mỹ thuật");
-  await setInput(field("startTime"), "12:30");
-  await setInput(field("endTime"), "13:15");
-  await click(button("Lưu môn"));
-  expect(saved().timetable[day].at(-1).subject).toBe("Mỹ thuật");
-  await click(
-    container.querySelector('dialog button[aria-label="Sửa Mỹ thuật"]'),
+test.each(["IndexedDB", "localStorage"])("Home and Schedule use the fixed Class 12A10 timetable after migrating %s", async (storage) => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 30, 8, 0)); // Monday
+  const legacy = saved();
+  legacy.profile.name = "Hồ sơ đã lưu";
+  legacy.timetable = {
+    mon: [{
+      id: "old-lesson",
+      subject: "Môn cũ đã lưu",
+      startTime: "06:00",
+      endTime: "06:45",
+      note: "",
+    }],
+  };
+  const encoded = JSON.stringify(legacy);
+  if (storage === "IndexedDB") {
+    await exclusive((view) => view.setItem(STORAGE_KEY, encoded));
+  } else {
+    await clearDatabase();
+    localStorage.setItem(STORAGE_KEY, encoded);
+  }
+  await renderApp();
+  const fixed = createFixedTimetable12A10();
+  const canonical = await exclusive((view) => JSON.parse(view.getItem(STORAGE_KEY)));
+  expect(canonical.timetable).toEqual(fixed);
+  expect(saved().timetable).toEqual(fixed);
+  expect(saved().profile.name).toBe(legacy.profile.name);
+
+  const timetableSection = container.querySelector(
+    'section[aria-labelledby="timetable-heading"]',
   );
-  await setInput(field("note"), "Mang màu");
-  await click(button("Lưu môn"));
-  expect(saved().timetable[day].at(-1).note).toBe("Mang màu");
-  await click(
-    container.querySelector('dialog button[aria-label="Xóa Mỹ thuật"]'),
-  );
+  expect(timetableSection.textContent).toContain("Lớp 12A10");
+  expect(timetableSection.textContent).toContain("Phòng B2.10");
+  expect(timetableSection.textContent).toContain("Trải nghiệm");
+  expect(timetableSection.textContent).toContain("Tiếng Anh");
+  expect(timetableSection.textContent).not.toContain("Môn cũ đã lưu");
   expect(
-    saved().timetable[day].some((lesson) => lesson.subject === "Mỹ thuật"),
-  ).toBe(false);
+    [...timetableSection.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Sửa lịch"),
+    ),
+  ).toBeUndefined();
+
+  await click(
+    [...timetableSection.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Cả tuần",
+    ),
+  );
+  expect(container.querySelector("main").id).toBe("schedule");
+  const tkbSection = container.querySelector(
+    'section[aria-labelledby="fixed-timetable-heading"]',
+  );
+  expect(tkbSection.textContent).toContain("Thời khóa biểu · Lớp 12A10");
+  expect(tkbSection.textContent).toContain("29");
+  expect(tkbSection.textContent).toContain("(Nghỉ)");
+  const chart = tkbSection.querySelector('[aria-label="Số tiết học theo ngày"]');
+  expect(
+    [...chart.querySelectorAll("button")].map((button) =>
+      Number(button.getAttribute("aria-label").match(/(\d+) tiết học$/)[1]),
+    ),
+  ).toEqual([4, 8, 5, 4, 8, 0, 0]);
+  await click(chart.querySelectorAll("button")[2]);
+  expect(tkbSection.textContent.match(/Tiếng Anh/g)).toHaveLength(2);
+
+  await click(
+    [...tkbSection.querySelectorAll('[aria-label="Chế độ xem thời khóa biểu"] button')].find(
+      (b) => b.textContent.trim() === "Cả tuần",
+    ),
+  );
+  expect(tkbSection.textContent).toContain("GD địa phương");
+  expect(tkbSection.textContent).toContain("GDQP");
+  expect(tkbSection.textContent).toContain("Phòng B4.28");
 });
 test("Home shows recent cached Hanoi weather and retains it when refresh fails offline", async () => {
   await unmountApp();
@@ -588,7 +678,7 @@ test("Home compares rain to lessons and shows the bedtime checklist after 22:00"
   );
   await renderApp();
   const hint = () => container.querySelector('aside[aria-label="Nhắc việc"]');
-  expect(hint().textContent).toContain("Có thể mưa vào giờ học Toán");
+  expect(hint().textContent).toContain("Có thể mưa vào giờ học Trải nghiệm");
   await act(async () => {
     vi.setSystemTime(new Date(2026, 10, 30, 22));
     document.dispatchEvent(new Event("visibilitychange"));
@@ -619,7 +709,9 @@ test("quota error is visible and a success toast is never published", async () =
   expect(container.querySelector('[role="alert"]').textContent).toContain(
     "Không lưu được",
   );
-  expect(container.querySelector('[role="status"]')).toBe(null);
+  expect(container.querySelector('[role="status"]:not(.u380-status)')).toBe(
+    null,
+  );
   expect(saved().profile.totalXp).toBe(0);
 });
 test("the Home check-in becomes available again after crossing reset time", async () => {
@@ -668,6 +760,7 @@ test("the Training flip countdown extends, warns, completes, and restarts from t
     await settle();
   });
 
+  await click(button("Tùy chỉnh"));
   await setInput(timer.querySelector('input[aria-label="Số phút tùy chỉnh"]'), "1");
   await click(button("Đặt"));
   expect(display()).toBe("01:00");
@@ -696,6 +789,19 @@ test("the Training flip countdown extends, warns, completes, and restarts from t
   expect(display()).toBe("02:00");
   expect(saved().timer.status).toBe("running");
   await click(button("Hủy"));
+  const abortDialog = container.querySelector('dialog[aria-label="Xác nhận phá phiên tập trung"]');
+  expect(abortDialog).not.toBeNull();
+  await click(
+    [...abortDialog.querySelectorAll("button")].find((node) =>
+      node.textContent.includes("Lướt điện thoại"),
+    ),
+  );
+  const holdButton = abortDialog.querySelector('button[aria-label="Giữ 3 giây để hủy"]');
+  await act(async () => {
+    holdButton.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  await advance(3000);
+  expect(saved().timer.status).toBe("idle");
   expect(clock.dataset.shake).toBe("false");
   expect(button("Bắt đầu lại")).toBeUndefined();
 });
@@ -883,6 +989,7 @@ test("restoring a valid file requires confirmation and a malformed file keeps cu
   const restored = {
     ...original,
     profile: { ...original.profile, name: "Khôi phục" },
+    timetable: { mon: [] },
     countdowns: [
       { id: "legacy", title: "Thi", targetDate: "2099-01-01", pinned: true },
     ],
@@ -896,6 +1003,26 @@ test("restoring a valid file requires confirmation and a malformed file keeps cu
   expect(saved().profile.name).toBe("Khôi phục");
   expect(saved().settings.theme).toBe("light");
   expect(saved().countdowns[0].createdAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(saved().timetable).toEqual(createFixedTimetable12A10());
+});
+
+test("saving a long stopwatch session in Training records 480 minutes", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 10, 30, 8));
+  await renderApp();
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+
+  await click(button("Rèn luyện"));
+  await click(button("Bấm giờ"));
+  await click(button("Bắt đầu"));
+  vi.setSystemTime(new Date(2026, 10, 30, 17));
+  await click(button("Tạm dừng"));
+  await click(button("Lưu phiên"));
+
+  expect(saved().timer.status).toBe("idle");
+  expect(saved().dailyLogs["2026-11-30"].focusSessions).toMatchObject([{ minutes: 480 }]);
 });
 
 test("Home retains saved reviews and redemption history in storage", async () => {
@@ -946,6 +1073,9 @@ test("Plan, Training and Vault tabs stay selected by default and support keyboar
   const advance = (ms) => act(async () => vi.advanceTimersByTime(ms));
   for (const button of navigation) {
     await click(button);
+    await waitUntil(() =>
+      Boolean(container.querySelector('.u213[data-auto-advance="false"]')),
+    );
     expect(container.querySelector(".u213").dataset.autoAdvance).toBe("false");
     const tabs = getTabs();
     await advance(9000);
@@ -956,6 +1086,9 @@ test("Plan, Training and Vault tabs stay selected by default and support keyboar
   }
 
   await click(navigation[0]);
+  await waitUntil(() =>
+    Boolean(container.querySelector('.u213[data-auto-advance="false"]')),
+  );
   const tabs = getTabs();
   await act(async () => {
     tabs[0].focus();
@@ -1077,7 +1210,7 @@ test("SmartHints warns about rain during unfinished schedule plans and Home conv
 test("PlanModal warns on timetable conflicts and Sắp tới exports .ics", async () => {
   await unmountApp();
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  vi.setSystemTime(new Date(2026, 10, 30, 6, 30)); // Monday: Toán 07:30-08:15
+  vi.setSystemTime(new Date(2026, 10, 30, 6, 30)); // Monday: Trải nghiệm 07:30-08:15
   await renderApp();
 
   const navSchedule = [...container.querySelectorAll("nav button")].find(
@@ -1093,11 +1226,12 @@ test("PlanModal warns on timetable conflicts and Sắp tới exports .ics", asyn
 
   await click(button("Thêm kế hoạch"));
   await setInput(field("title"), "Hẹn tư vấn");
+  await click(button("+ Giờ"));
   await setInput(field("startTime"), "07:45");
   await setInput(field("endTime"), "08:30");
 
   const conflictStatus = container.querySelector('dialog [role="status"]');
-  expect(conflictStatus.textContent).toContain("Toán");
+  expect(conflictStatus.textContent).toContain("Trải nghiệm");
   await click(button("Lưu kế hoạch"));
   expect(saved().schedulePlans).toHaveLength(1);
 
@@ -1160,17 +1294,6 @@ test("Settings theme switcher updates html class and data-theme, including syste
   expect(saved().settings.theme).toBe("dark");
   expect(document.documentElement.classList.contains("dark")).toBe(true);
   expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-
-  await setInput(
-    dialog.querySelector('input[name="weeklyBudget"]'),
-    "750000",
-  );
-  await click(
-    [...dialog.querySelectorAll("button")].find(
-      (b) => b.textContent.trim() === "Lưu ngân sách",
-    ),
-  );
-  expect(saved().settings.weeklyBudget).toBe(750000);
   await click(dialog.querySelector('button[aria-label="Đóng"]'));
 });
 
@@ -1187,11 +1310,8 @@ test("Schedule tab supports recurring plans and Deadline management", async () =
   await click(navSchedule);
   await click(button("Thêm kế hoạch"));
   await setInput(field('input[name="title"]'), "Họp tuần");
-  await act(async () => {
-    const select = field('select[name="repeat"]');
-    select.value = "weekly";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await click(button("+ Lặp lại"));
+  await click(button("Hằng tuần"));
   await click(button("Lưu kế hoạch"));
 
   expect(saved().schedulePlans[0].repeat).toBe("weekly");
@@ -1205,11 +1325,11 @@ test("Schedule tab supports recurring plans and Deadline management", async () =
   await click(button("Deadline"));
   await click(button("Thêm deadline"));
   await setInput(field('input[name="title"]'), "Nộp đồ án");
-  await act(async () => {
-    const select = field('select[name="priority"]');
-    select.value = "high";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await click(
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === "Cao",
+    ),
+  );
   await click(button("Lưu deadline"));
 
   expect(saved().deadlines).toHaveLength(1);
@@ -1222,6 +1342,21 @@ test("Schedule tab supports recurring plans and Deadline management", async () =
 });
 
 test("Train tab controls focus timer, sleep, workouts and weekly summary", async () => {
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "train-disable-strict",
+      type: "updateSettings",
+      args: [{ strictMode: false }],
+    },
+  });
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+    await settle();
+  });
+
   const navTrain = [...container.querySelectorAll("nav button")].find((b) =>
     b.textContent.includes("Rèn luyện"),
   );
@@ -1270,6 +1405,21 @@ test("Train tab controls focus timer, sleep, workouts and weekly summary", async
 });
 
 test("FocusDynamicIsland stays hidden on TrainTab and appears at top when switching tabs with active timer or sleep", async () => {
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "island-disable-strict",
+      type: "updateSettings",
+      args: [{ strictMode: false }],
+    },
+  });
+  await act(async () => {
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+    await settle();
+  });
+
   const navButton = (label) =>
     [...container.querySelectorAll("nav button")].find((b) =>
       b.textContent.includes(label),
@@ -1326,7 +1476,7 @@ test("FocusDynamicIsland stays hidden on TrainTab and appears at top when switch
       new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
     );
   });
-  expect(activeLayer()).toBe("mc");
+  expect(activeLayer()).toBe("cc");
 
   await act(async () => {
     island().dispatchEvent(
@@ -1348,6 +1498,13 @@ test("FocusDynamicIsland stays hidden on TrainTab and appears at top when switch
       }),
     );
     await settle();
+  });
+  expect(activeLayer()).toBe("tc");
+
+  await act(async () => {
+    tap().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
   });
   expect(activeLayer()).toBe("cc");
 
@@ -1385,10 +1542,17 @@ test("FocusDynamicIsland stays hidden on TrainTab and appears at top when switch
   );
   await click(button("Hủy phiên"));
   expect(saved().timer.status).toBe("idle");
+  expect(activeLayer()).toBe("oe");
 
   await act(async () => {
     tap().dispatchEvent(
       new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+  });
+  expect(activeLayer()).toBe("tc");
+  await act(async () => {
+    tap().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
     );
   });
   expect(activeLayer()).toBe("oc");
@@ -1433,6 +1597,11 @@ test("Vault tab and Home quick actions manage finance, chores, birthdays, notes 
   ).toBe("Gửi xe, tài liệu, đi chơi...");
   await click(container.querySelector('dialog button[aria-label="Đóng biểu mẫu thu chi"]'));
 
+  const summary = (label) =>
+    [...container.querySelectorAll("summary")].find((el) =>
+      el.textContent.includes(label),
+    );
+  await click(summary("Sổ vay mượn"));
   await click(button("Thêm khoản"));
   expect(
     container.querySelector('dialog input[name="note"]').getAttribute("placeholder"),
@@ -1457,7 +1626,7 @@ test("Vault tab and Home quick actions manage finance, chores, birthdays, notes 
   await click(button("Đã trả"));
   expect(saved().debts[0].settled).toBe(true);
 
-  await click(button("Định kỳ"));
+  await click(button("Tiện ích"));
   await click(button("Thêm việc"));
   await setInput(container.querySelector('dialog input[name="title"]'), "Thay ga");
   await click(
@@ -1467,6 +1636,7 @@ test("Vault tab and Home quick actions manage finance, chores, birthdays, notes 
   );
   expect(saved().recurringChores).toHaveLength(1);
 
+  await click(summary("Sổ sinh nhật"));
   await click(button("Thêm sinh nhật"));
   const today = new Date();
   await setInput(container.querySelector('dialog input[name="name"]'), "Lan");
@@ -1659,14 +1829,6 @@ test("Vault tab asks for budget amount and period on first visit and allows edit
   expect(weeklySpending().textContent).toContain("280.000₫ / 466.667₫");
   expect(weeklySpending().querySelector("[style]").style.width).toBe("60%");
 
-  await click(navButton("Home"));
-  await click(container.querySelector('button[aria-label="Mở cài đặt"]'));
-  const settings = container.querySelector('dialog[aria-label="Cài đặt"]');
-  const budgetField = settings.querySelector('input[name="weeklyBudget"]');
-  expect(budgetField.labels[0].textContent).toContain("Ngân sách chi tiêu (VNĐ)");
-  expect(budgetField.labels[0].textContent).toContain("30 ngày");
-  await click(settings.querySelector('button[aria-label="Đóng"]'));
-
   await click(navButton("Ví & Kho"));
   expect(onboarding()).toBeNull();
 
@@ -1740,6 +1902,7 @@ test("the ambient slider only changes volume and switching modes uses that volum
   const button = (label) => [...container.querySelectorAll("button")]
     .find((item) => item.textContent.trim() === label);
   await click(button("Rèn luyện"));
+  await click(button("Âm thanh"));
   await click(button("Mưa"));
   expect(start).toHaveBeenCalledExactlyOnceWith("rain", 0.35);
 
@@ -1812,10 +1975,12 @@ test("Undo Toast, Global Search (Ctrl+K), Vault PIN lock, Stopwatch/ExamLogs/Spa
   await click(navButton("Rèn luyện"));
   await click(button("Bấm giờ"));
   expect(saved().timer.mode).toBe("stopwatch");
+  await click(button("Âm thanh"));
   await click(button("Mưa"));
   await click(button("Tắt"));
 
   await click(button("Luyện đề"));
+  await click(button("Ghi đề mới"));
   await setInput(
     container.querySelector('input[aria-label="Môn học luyện đề"]'),
     "Toán",
@@ -1868,7 +2033,7 @@ test("Undo Toast, Global Search (Ctrl+K), Vault PIN lock, Stopwatch/ExamLogs/Spa
   });
   expect(container.textContent).toContain("Ví & Kho lưu trữ");
 
-  await click(button("Định kỳ"));
+  await click(button("Tiện ích"));
   await click(button("Thêm checklist"));
   await setInput(
     container.querySelector('dialog input[name="prepTitle"]'),
@@ -1992,16 +2157,11 @@ test("Device reminder modal and Settings send test and daily digest notification
         sent.some((n) => n.title.includes("Nhắc việc hôm nay")),
     ).toBe(true);
 
-    await click(dialog.querySelector('button[aria-label="Đóng thông báo nhắc nhở"]'));
-
-    await click(container.querySelector('button[aria-label="Mở cài đặt"]'));
-    const settingsDialog = container.querySelector('dialog[aria-label="Cài đặt"]');
-    expect(settingsDialog.textContent).toContain("Thông báo nhắc nhở thiết bị");
-    await click(
-      settingsDialog.querySelector('button[aria-label="Bật tắt thông báo thiết bị"]'),
-    );
+    await click(dialog.querySelector('button[role="switch"]'));
     await flushAsync();
     expect(saved().settings.notificationsEnabled).toBe(false);
+
+    await click(dialog.querySelector('button[aria-label="Đóng thông báo nhắc nhở"]'));
   } finally {
     if (OriginalNotification === undefined) delete window.Notification;
     else window.Notification = OriginalNotification;
@@ -2225,15 +2385,13 @@ test("ScheduleTab supports daily repeat, month calendar view, deadline subtasks,
     container.querySelector('dialog input[name="title"]'),
     "Đọc sách tối",
   );
+  await click(exactButton("+ Giờ"));
   await setInput(
     container.querySelector('dialog input[name="startTime"]'),
     "21:00",
   );
-  await act(async () => {
-    const select = container.querySelector('dialog select[name="repeat"]');
-    select.value = "daily";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await click(exactButton("+ Lặp lại"));
+  await click(exactButton("Hằng ngày"));
   await click(button("Lưu kế hoạch"));
   expect(saved().schedulePlans[0].repeat).toBe("daily");
   expect(container.textContent).toContain("Hằng ngày");
@@ -2294,6 +2452,7 @@ test("ScheduleTab supports daily repeat, month calendar view, deadline subtasks,
     container.querySelector('dialog input[name="title"]'),
     "Tiểu luận Triết",
   );
+  await click(exactButton("+ Các bước con"));
   await click(exactButton("Thêm bước"));
   await click(exactButton("Thêm bước"));
   await setInput(
@@ -2375,6 +2534,16 @@ test("TrainTab manages Wake Lock, local break timer, workout editing, and monthl
           dateKey: "2026-11-10",
         },
       ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "wakelock-disable-strict",
+      type: "updateSettings",
+      args: [{ strictMode: false }],
     },
   });
 
@@ -2638,4 +2807,1483 @@ test("VaultTab supports transaction edit, quick amounts, month filter, CSV expor
   } finally {
     delete navigator.clipboard;
   }
+});
+
+test("PlanModal uses progressive disclosure, 1-tap date/category pills, preserves collapsed data, and auto-opens populated sections on edit", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 29, 10, 0)); // 2026-11-29
+  await renderApp();
+
+  const navSchedule = [...container.querySelectorAll("nav button")].find(
+    (b) => b.textContent.trim() === "Kế hoạch",
+  );
+  const dialogBtn = (label) =>
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const field = (name) =>
+    container.querySelector(`dialog input[name="${name}"]`);
+
+  await click(navSchedule);
+  await click(
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Thêm kế hoạch",
+    ),
+  );
+
+  // Only core 3 fields + 3 chips visible initially
+  expect(field("title")).not.toBeNull();
+  expect(field("date").value).toBe("2026-11-29");
+  expect(dialogBtn("Hôm nay").getAttribute("aria-pressed")).toBe("true");
+  expect(dialogBtn("Ngày mai").getAttribute("aria-pressed")).toBe("false");
+  expect(dialogBtn("Cá nhân").getAttribute("aria-pressed")).toBe("true");
+  expect(field("startTime")).toBeNull();
+  expect(field("location")).toBeNull();
+  expect(container.querySelector('dialog [aria-label="Lặp lại"]')).toBeNull();
+
+  // Quick 1-tap Ngày mai + Category pill
+  await setInput(field("title"), "Khám sức khỏe");
+  await click(dialogBtn("Ngày mai"));
+  expect(field("date").value).toBe("2026-11-30");
+  expect(dialogBtn("Ngày mai").getAttribute("aria-pressed")).toBe("true");
+  expect(dialogBtn("Hôm nay").getAttribute("aria-pressed")).toBe("false");
+
+  await click(dialogBtn("Sức khỏe"));
+  expect(dialogBtn("Sức khỏe").getAttribute("aria-pressed")).toBe("true");
+
+  // Open + Giờ, enter times, collapse without losing, then clear with Xóa giờ & re-enter
+  await click(dialogBtn("+ Giờ"));
+  await setInput(field("startTime"), "09:00");
+  await setInput(field("endTime"), "10:30");
+  const timeChip = () =>
+    [...container.querySelectorAll("dialog button")].find((b) =>
+      b.textContent.includes("09:00–10:30"),
+    );
+  expect(timeChip()).toBeDefined();
+  await click(timeChip()); // collapse
+  expect(field("startTime")).toBeNull();
+  expect(timeChip()).toBeDefined(); // value preserved in badge
+
+  await click(timeChip()); // reopen
+  expect(field("startTime").value).toBe("09:00");
+  await click(dialogBtn("Xóa giờ"));
+  expect(field("startTime").value).toBe("");
+  expect(field("endTime").value).toBe("");
+
+  // Set repeat via 1-tap pill and save
+  await click(dialogBtn("+ Lặp lại"));
+  await click(dialogBtn("Hằng tháng"));
+  await click(dialogBtn("Lưu kế hoạch"));
+
+  expect(saved().schedulePlans[0]).toMatchObject({
+    title: "Khám sức khỏe",
+    date: "2026-11-30",
+    category: "health",
+    repeat: "monthly",
+    startTime: "",
+    location: "",
+  });
+
+  // Switch to 2026-11-30 and edit -> repeat section auto-opens, time & details stay collapsed
+  await click(
+    [...container.querySelectorAll("button")].find((b) =>
+      b.getAttribute("aria-label")?.includes("30/11/2026"),
+    ),
+  );
+  await click(
+    container.querySelector('button[aria-label="Sửa Khám sức khỏe"]'),
+  );
+  expect(container.querySelector('dialog [aria-label="Lặp lại"]')).not.toBeNull();
+  expect(field("startTime")).toBeNull();
+  expect(field("location")).toBeNull();
+});
+
+test("TrainTab streamlines Focus chips, tag edit mode, break chime, and Luyện đề form drawer", async () => {
+  await unmountApp();
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+  });
+  vi.setSystemTime(new Date(2026, 10, 29, 12, 0));
+
+  const playDone = vi
+    .spyOn(soundUtils, "playTimerDone")
+    .mockImplementation(() => {});
+  vi.spyOn(ambientSound, "startAmbientSound").mockReturnValue(true);
+  vi.spyOn(ambientSound, "stopAmbientSound").mockImplementation(() => {});
+
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "dl-focus",
+      type: "saveDeadline",
+      args: [
+        null,
+        {
+          title: "Ôn thi Giải tích",
+          dueDate: "2026-12-02",
+          priority: "high",
+          subject: "Toán",
+          note: "",
+        },
+      ],
+    },
+  });
+
+  await renderApp();
+
+  const navTrain = [...container.querySelectorAll("nav button")].find((b) =>
+    b.textContent.trim() === "Rèn luyện",
+  );
+  const exactBtn = (label) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+
+  await click(navTrain);
+
+  // 1. Custom minutes collapsed by default
+  expect(
+    container.querySelector('input[aria-label="Số phút tùy chỉnh"]'),
+  ).toBeNull();
+  await click(exactBtn("Tùy chỉnh"));
+  await setInput(
+    container.querySelector('input[aria-label="Số phút tùy chỉnh"]'),
+    "2",
+  );
+  await click(exactBtn("Đặt"));
+  expect(
+    container.querySelector('input[aria-label="Số phút tùy chỉnh"]'),
+  ).toBeNull();
+  expect(container.querySelector('[role="timer"] .sr-only').textContent).toBe(
+    "02:00",
+  );
+
+  // 2. Deadline & Ambient chips collapsed initially, expand and reflect selection
+  expect(
+    container.querySelector('select[aria-label="Gắn với Deadline"]'),
+  ).toBeNull();
+  expect(
+    container.querySelector('input[aria-label="Âm lượng âm thanh nền"]'),
+  ).toBeNull();
+
+  await click(exactBtn("Gắn Deadline"));
+  const deadlineSelect = container.querySelector(
+    'select[aria-label="Gắn với Deadline"]',
+  );
+  expect(deadlineSelect).not.toBeNull();
+  const dlId = saved().deadlines[0].id;
+  await act(async () => {
+    deadlineSelect.value = dlId;
+    deadlineSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+  });
+  expect(exactBtn("Ôn thi Giải tích")).toBeDefined();
+
+  await click(exactBtn("Âm thanh"));
+  await click(exactBtn("Mưa"));
+  expect(exactBtn("Âm thanh: Mưa")).toBeDefined();
+  await click(exactBtn("Tắt"));
+
+  // 3. Tag delete X buttons hidden until Sửa -> Xong
+  expect(container.querySelector('button[aria-label^="Xóa nhãn "]')).toBeNull();
+  await click(exactBtn("Sửa"));
+  expect(
+    container.querySelector('button[aria-label^="Xóa nhãn "]'),
+  ).not.toBeNull();
+  await click(exactBtn("Xong"));
+  expect(container.querySelector('button[aria-label^="Xóa nhãn "]')).toBeNull();
+
+  // 4. Break timer plays chime once when finishing naturally (running -> done)
+  await click(exactBtn("5p"));
+  expect(playDone).not.toHaveBeenCalled();
+  await act(async () => {
+    vi.advanceTimersByTime(300 * 1000);
+    await settle();
+  });
+  expect(
+    container.querySelector('section[aria-label="Đồng hồ nghỉ ngắn"]').textContent,
+  ).toContain("Đã hết giờ nghỉ");
+  expect(playDone).toHaveBeenCalledExactlyOnceWith(true);
+
+  // 5. Luyện đề hides form until + Ghi đề mới / Sửa and closes on Hủy
+  await click(
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Luyện đề"),
+    ),
+  );
+  expect(
+    container.querySelector('input[aria-label="Môn học luyện đề"]'),
+  ).toBeNull();
+  await click(exactBtn("Ghi đề mới"));
+  expect(
+    container.querySelector('input[aria-label="Môn học luyện đề"]'),
+  ).not.toBeNull();
+  await click(exactBtn("Hủy"));
+  expect(
+    container.querySelector('input[aria-label="Môn học luyện đề"]'),
+  ).toBeNull();
+
+  await click(exactBtn("Ghi đề mới"));
+  await setInput(
+    container.querySelector('input[aria-label="Môn học luyện đề"]'),
+    "Toán",
+  );
+  await setInput(
+    container.querySelector('input[aria-label="Tên đề thi"]'),
+    "Đề A",
+  );
+  await setInput(
+    container.querySelector('input[aria-label="Điểm đạt được"]'),
+    "9",
+  );
+  await click(exactBtn("Lưu đề"));
+  expect(saved().examLogs).toHaveLength(1);
+  expect(
+    container.querySelector('input[aria-label="Môn học luyện đề"]'),
+  ).toBeNull();
+
+  await click(container.querySelector('button[aria-label="Sửa Đề A"]'));
+  expect(
+    container.querySelector('input[aria-label="Tên đề thi"]').value,
+  ).toBe("Đề A");
+});
+
+test("ScheduleTab streamlines DeadlineModal progressive disclosure and lists far-future recurring plans", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 29, 12, 0));
+
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "plan-far-future",
+      type: "saveSchedulePlan",
+      args: [
+        null,
+        {
+          title: "Lớp nâng cao",
+          date: "2027-03-01",
+          startTime: "18:00",
+          endTime: "19:30",
+          category: "study",
+          repeat: "weekly",
+          location: "",
+          note: "",
+        },
+      ],
+    },
+  });
+
+  await renderApp();
+
+  const navSchedule = [...container.querySelectorAll("nav button")].find((b) =>
+    b.textContent.trim() === "Kế hoạch",
+  );
+  const exactBtn = (label) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const dialogBtn = (label) =>
+    [...container.querySelectorAll("dialog button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const field = (name) =>
+    container.querySelector(`dialog input[name="${name}"]`);
+
+  await click(navSchedule);
+
+  // Far-future recurring plan (>62 days away) shows in Sắp tới
+  await click(
+    [...container.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Sắp tới"),
+    ),
+  );
+  expect(container.textContent).toContain("Lớp nâng cao");
+
+  // DeadlineModal progressive disclosure
+  await click(exactBtn("Deadline"));
+  await click(exactBtn("Thêm deadline"));
+
+  expect(document.activeElement).toBe(field("title"));
+  expect(field("dueDate")).not.toBeNull();
+  expect(dialogBtn("Trung bình").getAttribute("aria-pressed")).toBe("true");
+  expect(dialogBtn("Thấp").getAttribute("aria-pressed")).toBe("false");
+  expect(dialogBtn("Cao").getAttribute("aria-pressed")).toBe("false");
+  expect(field("subject")).toBeNull();
+  expect(field("note")).toBeNull();
+  expect(container.querySelector('dialog input[aria-label="Bước 1"]')).toBeNull();
+
+  await setInput(field("title"), "Bài tập lớn");
+  await click(dialogBtn("Cao"));
+  expect(dialogBtn("Cao").getAttribute("aria-pressed")).toBe("true");
+
+  // Toggle + Môn & Ghi chú, type, collapse (keeps data), reopen
+  await click(dialogBtn("+ Môn & Ghi chú"));
+  await setInput(field("subject"), "Vật lý");
+  await setInput(field("note"), "Nộp PDF");
+  await click(dialogBtn("+ Môn & Ghi chú"));
+  expect(field("subject")).toBeNull();
+  await click(dialogBtn("+ Môn & Ghi chú"));
+  expect(field("subject").value).toBe("Vật lý");
+  expect(field("note").value).toBe("Nộp PDF");
+
+  // Toggle + Các bước con and add a step
+  await click(dialogBtn("+ Các bước con"));
+  await click(dialogBtn("Thêm bước"));
+  await setInput(
+    container.querySelector('dialog input[aria-label="Bước 1"]'),
+    "Làm bài tập",
+  );
+  await click(dialogBtn("Lưu deadline"));
+
+  expect(saved().deadlines[0]).toMatchObject({
+    title: "Bài tập lớn",
+    priority: "high",
+    subject: "Vật lý",
+    note: "Nộp PDF",
+  });
+  expect(saved().deadlines[0].subtasks).toHaveLength(1);
+
+  // Edit mode auto-opens populated sections
+  await click(container.querySelector('button[aria-label="Sửa Bài tập lớn"]'));
+  expect(field("subject").value).toBe("Vật lý");
+  expect(
+    container.querySelector('dialog input[aria-label="Bước 1"]').value,
+  ).toBe("Làm bài tập");
+});
+
+test("Lịch sử filters records and opens individual details from Nhật ký and Theo ngày", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 29, 12, 0)); // 2026-11-29
+
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-tx",
+      type: "saveTransaction",
+      args: [
+        null,
+        {
+          type: "expense",
+          amount: 45000,
+          category: "other",
+          title: "Cà phê sáng",
+          dateKey: "2026-11-29",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-plan",
+      type: "saveSchedulePlan",
+      args: [
+        null,
+        {
+          title: "Ôn tập chương 3",
+          date: "2026-11-28",
+          startTime: "19:00",
+          endTime: "20:00",
+          category: "study",
+          repeat: "none",
+          location: "Thư viện A1",
+          note: "Mang đề cương",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-plan-toggle",
+      type: "toggleSchedulePlan",
+      args: [saved().schedulePlans[0].id, "2026-11-28"],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-dl",
+      type: "saveDeadline",
+      args: [
+        null,
+        {
+          title: "Tiểu luận Kinh tế",
+          dueDate: "2026-12-01",
+          priority: "high",
+          subject: "Kinh tế",
+          note: "In 2 bản",
+          subtasks: [
+            { text: "Chốt số liệu", done: true },
+            { text: "Kiểm tra trích dẫn", done: false },
+          ],
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-dl-done",
+      type: "toggleDeadline",
+      args: [saved().deadlines[0].id],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-exam",
+      type: "saveExamLog",
+      args: [
+        null,
+        {
+          subject: "Vật lý",
+          title: "Đề thử số 4",
+          score: 8.5,
+          maxScore: 10,
+          dateKey: "2026-10-15",
+          mistakeNote: "Nhầm đơn vị",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-workout",
+      type: "addWorkout",
+      args: [{ name: "Chạy bộ", value: 5, unit: "km" }],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "hist-checkin",
+      type: "checkInToday",
+      args: [],
+    },
+  });
+  const legacy = saved();
+  legacy.profile.streakFreezes = 1;
+  legacy.dailyLogs["2026-11-29"].protected = true;
+  legacy.redemptions = [
+    {
+      id: "old-reward",
+      title: "Phần thưởng cũ",
+      cost: 30,
+      redeemedAt: new Date().toISOString(),
+      dateKey: "2026-11-29",
+    },
+  ];
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: { id: "hist-legacy-rpg", type: "importData", args: [legacy] },
+  });
+
+  await renderApp();
+
+  const navHistory = [...container.querySelectorAll("nav button")].find(
+    (b) => b.textContent.trim() === "Lịch sử",
+  );
+  expect(navHistory).toBeDefined();
+  await click(navHistory);
+
+  expect(container.querySelector("main").id).toBe("history");
+  const listSection = () =>
+    container.querySelector('section[aria-label="Danh sách lịch sử hoạt động"]');
+  await waitUntil(() => Boolean(listSection()));
+
+  const entryButton = (section, title) =>
+    [...section.querySelectorAll('button[aria-haspopup="dialog"]')].find((button) =>
+      button.textContent.includes(title),
+    );
+  const detail = () => container.querySelector('dialog[open][aria-label^="Chi tiết"]');
+  const closeDetail = () =>
+    click(detail().querySelector('button[aria-label="Đóng chi tiết lịch sử"]'));
+  const legacyRpgLabels = /\b(XP|Xu|INT|STR|DIS)\b|Khiên|Đổi thưởng|Phần thưởng cũ/;
+
+  expect(listSection().textContent).toContain("Cà phê sáng");
+  expect(listSection().textContent).toContain("Ôn tập chương 3");
+  expect(listSection().textContent).not.toContain("Mang đề cương");
+  expect(listSection().textContent).toContain("Tiểu luận Kinh tế");
+  expect(listSection().textContent).not.toContain("Chốt số liệu");
+  expect(listSection().textContent).toContain("Đề thử số 4");
+  expect(listSection().textContent).toContain("Chạy bộ");
+  expect(listSection().textContent).toContain("Điểm danh ngày");
+  expect(listSection().textContent).toContain("Hôm nay · 29/11");
+  expect(listSection().textContent).toContain("Hôm qua · 28/11");
+  expect(listSection().textContent).not.toMatch(legacyRpgLabels);
+  await click(entryButton(listSection(), "Điểm danh ngày"));
+  expect(detail().textContent).toContain("Giờ điểm danh");
+  expect(detail().textContent).not.toMatch(legacyRpgLabels);
+  await closeDetail();
+
+  await click(entryButton(listSection(), "Tiểu luận Kinh tế"));
+  expect(detail().querySelector("h2").textContent).toBe("Tiểu luận Kinh tế");
+  expect(detail().textContent).toContain("Ưu tiên Cao");
+  expect(detail().textContent).toContain("In 2 bản");
+  expect([...detail().querySelectorAll("li")].map((row) => row.textContent)).toEqual([
+    "Chốt số liệuĐã xong",
+    "Kiểm tra trích dẫnChưa xong",
+  ]);
+  await closeDetail();
+
+  await click(entryButton(listSection(), "Đề thử số 4"));
+  expect(detail().textContent).toContain("Lỗi sai cần tránh");
+  expect(detail().textContent).toContain("Nhầm đơn vị");
+  expect(detail().textContent).toContain("8.5/10");
+  expect(detail().textContent).not.toContain("In 2 bản");
+  await closeDetail();
+
+  // Filtered metrics summary bar
+  expect(
+    container.querySelector('[aria-label="Tóm tắt kết quả lọc"]').textContent,
+  ).toContain("Chi -45.000₫");
+
+  // Toggle sort Mới nhất -> Cũ nhất
+  const sortBtn = container.querySelector(
+    'button[aria-label="Đổi thứ tự sắp xếp"]',
+  );
+  await click(sortBtn);
+  expect(sortBtn.textContent).toContain("Cũ nhất");
+  expect(
+    listSection().querySelector("h2").textContent,
+  ).toContain("15/10/2026");
+  await click(sortBtn);
+
+  // 1. Range filter "7 ngày" excludes October exam
+  await click(
+    [...container.querySelectorAll('[aria-label="Khoảng thời gian lịch sử"] button')].find(
+      (b) => b.textContent.trim() === "7 ngày",
+    ),
+  );
+  expect(listSection().textContent).not.toContain("Đề thử số 4");
+  expect(listSection().textContent).toContain("Cà phê sáng");
+
+  await click(
+    [...container.querySelectorAll('[aria-label="Khoảng thời gian lịch sử"] button')].find(
+      (b) => b.textContent.trim() === "Tất cả",
+    ),
+  );
+
+  // 2. Specific date filter + clear
+  await setInput(
+    container.querySelector('input[aria-label="Lọc theo ngày"]'),
+    "2026-11-28",
+  );
+  expect(listSection().textContent).toContain("Ôn tập chương 3");
+  expect(listSection().textContent).not.toContain("Cà phê sáng");
+  await click(container.querySelector('button[aria-label="Bỏ lọc ngày"]'));
+
+  // 3. Accent-insensitive search also matches notes
+  await setInput(
+    container.querySelector('input[aria-label="Tìm trong lịch sử"]'),
+    "mang de cuong",
+  );
+  expect(listSection().textContent).toContain("Ôn tập chương 3");
+  expect(listSection().textContent).not.toContain("Cà phê sáng");
+  const planButton = entryButton(listSection(), "Ôn tập chương 3");
+  planButton.focus();
+  await click(planButton);
+  expect(detail().textContent).toContain("Thư viện A1");
+  expect(detail().textContent).toContain("Mang đề cương");
+  detail().querySelector("button").focus();
+  await act(async () => detail().dispatchEvent(new Event("cancel", { cancelable: true })));
+  expect(detail()).toBeNull();
+  expect(document.activeElement).toBe(planButton);
+  expect(container.querySelector('input[aria-label="Tìm trong lịch sử"]').value).toBe("mang de cuong");
+  await click(
+    container.querySelector('button[aria-label="Xóa từ khóa tìm lịch sử"]'),
+  );
+
+  // 4. Category chip filter
+  await click(
+    [...container.querySelectorAll('[aria-label="Nhóm lịch sử"] button')].find(
+      (b) => b.textContent.includes("Luyện đề"),
+    ),
+  );
+  expect(listSection().textContent).toContain("Đề thử số 4");
+  expect(listSection().textContent).not.toContain("Cà phê sáng");
+
+  // 5. Theo ngày sub-tab shows full per-day snapshots & jumps cleanly back to Nhật ký
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Theo ngày"),
+    ),
+  );
+  const dailySection = container.querySelector(
+    'section[aria-label="Nhật ký chi tiết theo ngày"]',
+  );
+  expect(dailySection.textContent).toContain("Hôm nay · 29/11");
+  expect(dailySection.textContent).toContain("Chạy bộ (5 km)");
+  expect(dailySection.textContent).toContain("Chi -45.000₫");
+  expect(dailySection.textContent).not.toMatch(legacyRpgLabels);
+  const dayToggle = dailySection.querySelector('button[aria-controls="history-day-entries-2026-11-29"]');
+  await click(dayToggle);
+  expect(dayToggle.getAttribute("aria-expanded")).toBe("true");
+  await click(entryButton(dailySection, "Cà phê sáng"));
+  expect(detail().querySelector("h2").textContent).toBe("Cà phê sáng");
+  expect(detail().textContent).toContain("Số tiền chi");
+  expect(detail().textContent).toContain("-45.000₫");
+  await closeDetail();
+  expect(dayToggle.getAttribute("aria-expanded")).toBe("true");
+
+  // Jumping from Theo ngày resets stale category filter ("Luyện đề") to show all entries of that date
+  await click(
+    [...dailySection.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Xem dòng thời gian ngày này"),
+    ),
+  );
+  expect(listSection().textContent).toContain("Cà phê sáng");
+  expect(listSection().textContent).toContain("Chạy bộ");
+  expect(listSection().textContent).not.toContain("Ôn tập chương 3");
+
+  // Activate 7-day range filter before switching to Tổng hợp to verify Overview resets rangeDays
+  await click(
+    [...container.querySelectorAll('[aria-label="Khoảng thời gian lịch sử"] button')].find(
+      (b) => b.textContent.trim() === "7 ngày",
+    ),
+  );
+
+  // 6. Tổng hợp tab shows subject/finance breakdowns & clicks jump to Nhật ký filtered
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Tổng hợp"),
+    ),
+  );
+  const overview = container.querySelector(
+    'section[aria-label="Tổng hợp tất cả lịch sử"]',
+  );
+  expect(overview.textContent).toContain("1 buổi tập");
+  expect(overview.textContent).toContain("45.000₫");
+  expect(overview.textContent).toContain("Phân bổ chi tiêu theo danh mục");
+  expect(overview.textContent).toContain("Thống kê luyện đề theo môn");
+  expect(overview.textContent).not.toMatch(legacyRpgLabels);
+  expect(saved().profile).toMatchObject({
+    totalXp: legacy.profile.totalXp,
+    coins: legacy.profile.coins,
+    streakFreezes: 1,
+  });
+  expect(saved().dailyLogs["2026-11-29"].protected).toBe(true);
+  expect(saved().redemptions).toEqual(legacy.redemptions);
+
+  // Clicking Luyện đề from Tổng hợp clears both specificDate and 7-day filter
+  await click(
+    [...overview.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Luyện đề"),
+    ),
+  );
+  expect(listSection().textContent).toContain("Đề thử số 4");
+
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Tổng hợp"),
+    ),
+  );
+  const overviewAgain = container.querySelector(
+    'section[aria-label="Tổng hợp tất cả lịch sử"]',
+  );
+  await click(
+    [...overviewAgain.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Ngủ & Tập"),
+    ),
+  );
+  expect(listSection().textContent).toContain("Chạy bộ");
+  expect(listSection().textContent).not.toContain("Cà phê sáng");
+
+  await click(entryButton(listSection(), "Chạy bộ"));
+  await click(detail().querySelector('button[aria-label="Đi tới Chạy bộ"]'));
+  expect(container.querySelector("main").id).toBe("train");
+  expect(
+    [...container.querySelectorAll('[role="tab"]')].find(
+      (b) => b.getAttribute("aria-selected") === "true",
+    )?.textContent,
+  ).toContain("Ngủ & Tập");
+});
+
+test("Lịch sử tab paginates large history lists with Xem thêm", async () => {
+  await unmountApp();
+  for (let i = 1; i <= 28; i++) {
+    await transact({
+      lock: exclusive,
+      clock: Date.now,
+      reduce: transition,
+      command: {
+        id: `page-tx-${i}`,
+        type: "saveTransaction",
+        args: [
+          null,
+          {
+            type: "expense",
+            amount: 1000 * i,
+            category: "other",
+            title: `Khoản chi #${i}`,
+            dateKey: "2026-11-29",
+          },
+        ],
+      },
+    });
+  }
+
+  await renderApp();
+  await click(
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === "Lịch sử",
+    ),
+  );
+
+  const listItems = () =>
+    container.querySelectorAll(
+      'section[aria-label="Danh sách lịch sử hoạt động"] li',
+    );
+  expect(listItems()).toHaveLength(25);
+  const loadMoreBtn = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Xem thêm (còn 3 mục)"),
+  );
+  expect(loadMoreBtn).toBeDefined();
+  await click(loadMoreBtn);
+  expect(listItems()).toHaveLength(28);
+});
+
+test("Discipline mode enforces Top 3 commitments, mandatory fail reasons, curfew banner, and Settings controls", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 30, 23, 15)); // 23:15 past default 23:00 curfew
+
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "disc-plan",
+      type: "saveSchedulePlan",
+      args: [
+        null,
+        {
+          title: "Đọc chương 5",
+          date: "2026-11-30",
+          category: "study",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "disc-dl",
+      type: "saveDeadline",
+      args: [
+        null,
+        {
+          title: "Nộp lab",
+          dueDate: "2026-12-01",
+          priority: "high",
+        },
+      ],
+    },
+  });
+
+  await renderApp();
+
+  // 1. Curfew banner appears past 23:00 and Đi ngủ ngay starts sleep
+  const curfewBanner = container.querySelector(
+    '[aria-label="Cảnh báo giới nghiêm ngủ"]',
+  );
+  expect(curfewBanner).not.toBeNull();
+  expect(curfewBanner.textContent).toContain("Đã quá 23:00");
+  await click(
+    [...curfewBanner.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Đi ngủ ngay"),
+    ),
+  );
+  expect(saved().profile.sleepingSince).toBeTruthy();
+  expect(
+    container.querySelector('[aria-label="Cảnh báo giới nghiêm ngủ"]'),
+  ).toBeNull();
+
+  // 2. Top 3 commitments: collapsed by default, expands on click, suggestion chip fills slot 1, lock enabled only when all 3 filled
+  const disciplineBtn = container.querySelector(
+    'section[aria-label="Kỷ luật hôm nay"] button[aria-controls="discipline-details-panel"]',
+  );
+  expect(disciplineBtn).not.toBeNull();
+  expect(disciplineBtn.getAttribute("aria-expanded")).toBe("false");
+  expect(disciplineBtn.textContent).toContain("Đang tích lũy");
+  expect(disciplineBtn.textContent).toContain("Chưa chốt 0/3");
+  expect(
+    container.querySelector('section[aria-labelledby="top3-commitments-heading"]'),
+  ).toBeNull();
+  await click(disciplineBtn);
+  expect(disciplineBtn.getAttribute("aria-expanded")).toBe("true");
+
+  const top3Section = container.querySelector(
+    'section[aria-labelledby="top3-commitments-heading"]',
+  );
+  const lockBtn = () =>
+    [...top3Section.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Khóa 3 cam kết"),
+    );
+  expect(lockBtn().disabled).toBe(true);
+
+  await click(
+    top3Section.querySelector('button[aria-label="Điền gợi ý Đọc chương 5"]'),
+  );
+  expect(
+    top3Section.querySelector('input[aria-label="Cam kết bắt buộc 1"]').value,
+  ).toBe("Đọc chương 5");
+
+  await setInput(
+    top3Section.querySelector('input[aria-label="Cam kết bắt buộc 2"]'),
+    "Giải 20 câu trắc nghiệm",
+  );
+  await setInput(
+    top3Section.querySelector('input[aria-label="Cam kết bắt buộc 3"]'),
+    "Tóm tắt lý thuyết",
+  );
+  expect(lockBtn().disabled).toBe(false);
+  await click(lockBtn());
+
+  expect(saved().dailyLogs["2026-11-30"].commitmentsLocked).toBe(true);
+  expect(top3Section.textContent).toContain("Đã khóa");
+  expect(top3Section.textContent).toContain("0/3");
+
+  // 3. Mark item 1 done via NeonCheckbox, item 2 failed with mandatory reason
+  await click(
+    top3Section.querySelector(
+      'button[aria-label="Hoàn thành cam kết Đọc chương 5"]',
+    ),
+  );
+  expect(top3Section.textContent).toContain("1/3");
+  expect(saved().dailyLogs["2026-11-30"].commitments[0].status).toBe("done");
+
+  const failButtons = [...top3Section.querySelectorAll("button")].filter(
+    (b) => b.textContent.trim() === "Thất bại",
+  );
+  await click(failButtons[0]);
+  await click(
+    [...top3Section.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Xác nhận",
+    ),
+  );
+  expect(top3Section.querySelector('[role="alert"]').textContent).toContain(
+    "Nhập lý do",
+  );
+  expect(saved().dailyLogs["2026-11-30"].commitments[1].status).toBe("pending");
+
+  await setInput(
+    top3Section.querySelector(
+      'input[aria-label="Lý do thất bại Giải 20 câu trắc nghiệm"]',
+    ),
+    "Hết thời gian",
+  );
+  await click(
+    [...top3Section.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Xác nhận",
+    ),
+  );
+  expect(saved().dailyLogs["2026-11-30"].commitments[1]).toMatchObject({
+    status: "failed",
+    failReason: "Hết thời gian",
+  });
+  expect(top3Section.textContent).toContain("Lý do: Hết thời gian");
+
+  // 4. SettingsModal configures strictMode, dailyFocusTargetMinutes, and sleepCurfewHour
+  await click(container.querySelector('button[aria-label="Mở cài đặt"]'));
+  const settingsDialog = container.querySelector('dialog[aria-label="Cài đặt"]');
+  expect(settingsDialog.textContent).toContain("Chế độ Kỷ luật (Siết)");
+  const strictSwitch = settingsDialog.querySelector(
+    'button[aria-label="Bật tắt Chế độ Siết"]',
+  );
+  expect(strictSwitch.getAttribute("aria-checked")).toBe("true");
+  await click(strictSwitch);
+  expect(saved().settings.strictMode).toBe(false);
+  await click(
+    [...settingsDialog.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "120p",
+    ),
+  );
+  expect(saved().settings.dailyFocusTargetMinutes).toBe(120);
+  await click(
+    [...settingsDialog.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "22:00",
+    ),
+  );
+  expect(saved().settings.sleepCurfewHour).toBe(22);
+});
+
+test("Discipline mode resolves yesterday carryovers (carry & drop with reason) and tracks 3s strict abort into History", async () => {
+  await unmountApp();
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+  });
+  vi.setSystemTime(new Date(2026, 10, 30, 14, 0)); // 2026-11-30
+
+  const seed = saved();
+  seed.dailyLogs["2026-11-29"] = {
+    ...createEmptyDailyLog(),
+    commitmentsLocked: true,
+    commitments: [
+      {
+        id: "yest-c1",
+        title: "Ôn đề Lý",
+        status: "pending",
+        failReason: "",
+        carriedDays: 1,
+      },
+      {
+        id: "yest-c2",
+        title: "Dọn góc học tập",
+        status: "pending",
+        failReason: "",
+        carriedDays: 0,
+      },
+      {
+        id: "yest-c3",
+        title: "Việc đã xong",
+        status: "done",
+        failReason: "",
+        carriedDays: 0,
+      },
+    ],
+  };
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: { id: "seed-carryovers", type: "importData", args: [seed] },
+  });
+
+  await renderApp();
+
+  // 1. Carryover box renders as a compact strip and expands to list 2 unresolved yesterday commitments
+  const carryoverBox = () =>
+    container.querySelector('section[aria-label="Nợ việc hôm qua"]');
+  expect(carryoverBox()).not.toBeNull();
+  expect(carryoverBox().textContent).toContain("Nợ việc hôm qua (2)");
+  const carryoverToggle = carryoverBox().querySelector(
+    'button[aria-controls="carryover-items-panel"]',
+  );
+  expect(carryoverToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(carryoverBox().querySelector("#carryover-items-panel")).toBeNull();
+  await click(carryoverToggle);
+  expect(carryoverToggle.getAttribute("aria-expanded")).toBe("true");
+  expect(carryoverBox().textContent).toContain("Trễ +2 ngày");
+
+  // Carry item 1 -> auto-fills Top 3 slot 1 with Trễ +2 ngày
+  await click(
+    [...carryoverBox().querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Dời hôm nay",
+    ),
+  );
+  const top3Section = container.querySelector(
+    'section[aria-labelledby="top3-commitments-heading"]',
+  );
+  expect(
+    top3Section.querySelector('input[aria-label="Cam kết bắt buộc 1"]').value,
+  ).toBe("Ôn đề Lý");
+  expect(top3Section.textContent).toContain("Trễ +2 ngày");
+
+  // Drop item 2 -> requires non-empty reason
+  await click(
+    [...carryoverBox().querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Bỏ hẳn",
+    ),
+  );
+  await click(
+    [...carryoverBox().querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Xác nhận bỏ",
+    ),
+  );
+  expect(carryoverBox().querySelector('[role="alert"]').textContent).toContain(
+    "Nhập lý do",
+  );
+  await setInput(
+    carryoverBox().querySelector('input[aria-label="Lý do bỏ Dọn góc học tập"]'),
+    "Đã dọn sáng nay",
+  );
+  await click(
+    [...carryoverBox().querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Xác nhận bỏ",
+    ),
+  );
+  expect(carryoverBox()).toBeNull();
+
+  // 2. Strict mode 3s hold abort in TrainTab (early release resets, 3s completes)
+  const navBtn = (label) =>
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const exactBtn = (label) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+
+  await click(navBtn("Rèn luyện"));
+  expect(container.textContent).toContain("Chế độ Siết");
+  await click(exactBtn("Bắt đầu"));
+  await click(exactBtn("Hủy"));
+
+  const abortDialog = () =>
+    container.querySelector('dialog[aria-label="Xác nhận phá phiên tập trung"]');
+  expect(abortDialog()).not.toBeNull();
+
+  const holdBtn = () =>
+    abortDialog().querySelector('button[aria-label="Giữ 3 giây để hủy"]');
+  expect(holdBtn().disabled).toBe(true);
+
+  await click(
+    [...abortDialog().querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Mất tập trung"),
+    ),
+  );
+  expect(holdBtn().disabled).toBe(false);
+
+  // Release early after 1.5s -> resets to 0% and timer stays running
+  await act(async () => {
+    holdBtn().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(1500);
+  });
+  expect(
+    abortDialog()
+      .querySelector('[role="progressbar"]')
+      .getAttribute("aria-valuenow"),
+  ).toBe("50");
+  await act(async () => {
+    holdBtn().dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  expect(
+    abortDialog()
+      .querySelector('[role="progressbar"]')
+      .getAttribute("aria-valuenow"),
+  ).toBe("0");
+  expect(saved().timer.status).toBe("running");
+
+  // Hold full 3s -> records abort with reason and cancels timer
+  await act(async () => {
+    holdBtn().dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(3000);
+    await Promise.resolve();
+    await settle();
+  });
+  expect(abortDialog()).toBeNull();
+  expect(saved().timer.status).toBe("idle");
+  expect(saved().dailyLogs["2026-11-30"].abortedFocusSessions).toHaveLength(1);
+  expect(saved().dailyLogs["2026-11-30"].abortedFocusSessions[0].reason).toBe(
+    "Mất tập trung",
+  );
+
+  // 3. History tab confronts user with Phá phiên record & discipline stats
+  await click(navBtn("Lịch sử"));
+  expect(container.textContent).toContain("Phá phiên");
+  expect(container.textContent).toContain("Mất tập trung");
+
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Theo ngày"),
+    ),
+  );
+  const dailySection = container.querySelector(
+    'section[aria-label="Nhật ký chi tiết theo ngày"]',
+  );
+  expect(dailySection.textContent).toMatch(/Kỷ luật \d+\/100/);
+  expect(dailySection.textContent).toContain("1 phá phiên");
+
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Tổng hợp"),
+    ),
+  );
+  const overviewSection = container.querySelector(
+    'section[aria-label="Tổng hợp tất cả lịch sử"]',
+  );
+  expect(overviewSection.textContent).toContain("Kỷ luật & Chấp hành");
+  expect(overviewSection.textContent).toContain("1 lần");
+  expect(overviewSection.textContent).toContain("Mất tập trung");
+});
+
+test("Vault PIN lock hides private data in GlobalSearch, HistoryTab, TrainTab summary, and gates Export JSON and Reset in Settings", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 30, 12, 0));
+
+  const pinHash = await hashVaultPin("2468");
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-tx",
+      type: "saveTransaction",
+      args: [
+        null,
+        {
+          type: "expense",
+          amount: 125000,
+          category: "other",
+          title: "Ăn tối bí mật",
+          dateKey: "2026-11-30",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-debt",
+      type: "saveDebt",
+      args: [
+        null,
+        {
+          direction: "lent",
+          person: "Tuấn bí mật",
+          amount: 300000,
+          note: "Cho mượn",
+          dateKey: "2026-11-30",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-debt-settle",
+      type: "toggleDebtSettled",
+      args: [saved().debts[0].id],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-note",
+      type: "saveVaultNote",
+      args: [
+        null,
+        {
+          title: "Mật khẩu riêng",
+          content: "Nội dung mật",
+          tag: "other",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-plan",
+      type: "saveSchedulePlan",
+      args: [
+        null,
+        {
+          title: "Học thuật toán",
+          date: "2026-11-30",
+          category: "study",
+        },
+      ],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-checkin",
+      type: "checkInToday",
+      args: [],
+    },
+  });
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: {
+      id: "pin-scope-set-pin",
+      type: "updateSettings",
+      args: [{ vaultPinHash: pinHash }],
+    },
+  });
+
+  await renderApp();
+
+  const navBtn = (label) =>
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const exactBtn = (label) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+
+  // 1. GlobalSearchModal skips vaultNotes & debts and displays lock notice
+  await click(container.querySelector('button[aria-label="Tìm kiếm nhanh"]'));
+  const searchDialog = container.querySelector('dialog[aria-label="Tìm kiếm nhanh"]');
+  expect(searchDialog.textContent).toContain(
+    "Kết quả Ví & Kho đang ẩn do khóa PIN.",
+  );
+  await setInput(
+    searchDialog.querySelector('input[aria-label="Từ khóa tìm kiếm"]'),
+    "bi mat",
+  );
+  expect(searchDialog.textContent).not.toContain("Tuấn bí mật");
+  expect(searchDialog.textContent).not.toContain("Ăn tối bí mật");
+  expect(searchDialog.textContent).toContain("Không tìm thấy kết quả phù hợp.");
+
+  await setInput(
+    searchDialog.querySelector('input[aria-label="Từ khóa tìm kiếm"]'),
+    "mat khau rieng",
+  );
+  expect(searchDialog.textContent).not.toContain("Mật khẩu riêng");
+
+  await setInput(
+    searchDialog.querySelector('input[aria-label="Từ khóa tìm kiếm"]'),
+    "thuat toan",
+  );
+  expect(searchDialog.textContent).toContain("Học thuật toán");
+  await click(searchDialog.querySelector('button[aria-label="Đóng tìm kiếm"]'));
+
+  // 2. TrainTab Tổng kết (7 ngày & Tháng) hides spending/income when locked
+  await click(navBtn("Rèn luyện"));
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Tổng kết"),
+    ),
+  );
+  expect(container.textContent).toContain(
+    "Số liệu chi tiêu đang khóa PIN · Mở khóa tại Ví & Kho để xem.",
+  );
+  expect(container.textContent).not.toContain("125.000₫");
+  expect(container.textContent).not.toContain("Chi tiêu tuần");
+
+  await click(exactBtn("Tháng"));
+  expect(container.textContent).toContain(
+    "Số liệu chi tiêu đang khóa PIN · Mở khóa tại Ví & Kho để xem.",
+  );
+  expect(container.textContent).not.toContain("125.000₫");
+  expect(container.textContent).not.toContain("Chi tiêu tháng");
+
+  // 3. HistoryTab hides finance/notes entries, filters, daily card, overview charts & shows banner
+  await click(navBtn("Lịch sử"));
+  expect(container.textContent).toContain(
+    "Ví & Kho đang khóa PIN — giao dịch, vay mượn và ghi chú riêng đang được ẩn.",
+  );
+  const categoryLabels = [
+    ...container.querySelectorAll('[aria-label="Nhóm lịch sử"] button'),
+  ].map((b) => b.textContent);
+  expect(categoryLabels.some((t) => t.includes("Tài chính"))).toBe(false);
+  expect(categoryLabels.some((t) => t.includes("Kho ghi chú"))).toBe(false);
+  expect(container.textContent).not.toContain("Ăn tối bí mật");
+  expect(container.textContent).not.toContain("Mật khẩu riêng");
+  expect(container.textContent).not.toContain("Tuấn bí mật");
+
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Theo ngày"),
+    ),
+  );
+  const dailySection = container.querySelector(
+    'section[aria-label="Nhật ký chi tiết theo ngày"]',
+  );
+  expect(dailySection.textContent).not.toContain("Tài chính");
+  expect(dailySection.textContent).not.toContain("125.000₫");
+  expect(dailySection.textContent).toContain("Đang tích lũy");
+  expect(dailySection.textContent).not.toContain("Chưa đạt");
+
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Tổng hợp"),
+    ),
+  );
+  const overview = container.querySelector(
+    'section[aria-label="Tổng hợp tất cả lịch sử"]',
+  );
+  expect(overview.textContent).not.toContain("Phân bổ chi tiêu theo danh mục");
+  expect(overview.textContent).not.toContain("125.000₫");
+  expect(overview.textContent).not.toContain("Tổng thu");
+  expect(overview.textContent).not.toContain("Kho ghi chú");
+
+  await click(exactBtn("Mở Ví & Kho"));
+  expect(container.querySelector("main").id).toBe("vault");
+  expect(container.textContent).toContain("Ví & Kho đang khóa");
+
+  // 4. SettingsModal requires verifying current 4-digit PIN before Export JSON or Reset
+  const createObjectURL = vi.fn(() => "blob:lifeos-pin-export");
+  const revokeObjectURL = vi.fn();
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = createObjectURL;
+  URL.revokeObjectURL = revokeObjectURL;
+  const anchorClick = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+
+  try {
+    await click(navBtn("Home"));
+    await click(container.querySelector('button[aria-label="Mở cài đặt"]'));
+    const dialog = () => container.querySelector('dialog[aria-label="Cài đặt"]');
+
+    await click(exactBtn("Export JSON"));
+    expect(createObjectURL).not.toHaveBeenCalled();
+    const exportPinInput = () =>
+      dialog().querySelector(
+        'input[aria-label="Nhập PIN 4 số hiện tại để Export JSON"]',
+      );
+    expect(exportPinInput()).not.toBeNull();
+
+    await setInput(exportPinInput(), "0000");
+    await click(exactBtn("Xác nhận xuất"));
+    await waitUntil(() => Boolean(dialog()?.querySelector('[role="alert"]')));
+    expect(dialog().querySelector('[role="alert"]').textContent).toContain(
+      "Mã PIN hiện tại không đúng.",
+    );
+    expect(createObjectURL).not.toHaveBeenCalled();
+
+    await setInput(exportPinInput(), "2468");
+    await click(exactBtn("Xác nhận xuất"));
+    await waitUntil(
+      () => createObjectURL.mock.calls.length > 0 && !exportPinInput(),
+    );
+    expect(createObjectURL).toHaveBeenCalledOnce();
+    expect(anchorClick).toHaveBeenCalledOnce();
+    expect(exportPinInput()).toBeNull();
+
+    await click(exactBtn("Reset toàn bộ dữ liệu"));
+    await click(exactBtn("Xác nhận reset"));
+    const resetPinInput = () =>
+      dialog().querySelector(
+        'input[aria-label="Nhập PIN 4 số hiện tại để xác nhận reset"]',
+      );
+    expect(resetPinInput()).not.toBeNull();
+
+    await setInput(resetPinInput(), "9999");
+    await click(exactBtn("Xác nhận xóa"));
+    await waitUntil(() => Boolean(dialog()?.querySelector('[role="alert"]')));
+    expect(dialog().querySelector('[role="alert"]').textContent).toContain(
+      "Mã PIN hiện tại không đúng.",
+    );
+    expect(saved().schedulePlans).toHaveLength(1);
+
+    await setInput(resetPinInput(), "2468");
+    await click(exactBtn("Xác nhận xóa"));
+    await waitUntil(() => !dialog());
+    expect(saved().schedulePlans).toHaveLength(0);
+    expect(saved().settings.vaultPinHash).toBeNull();
+  } finally {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+    anchorClick.mockRestore();
+  }
+});
+
+test("Home prioritizes Quick Actions and TodayPlans before collapsed DisciplineSection, expands energy pill, and shows PWA notification caveat", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 10, 30, 10, 0));
+  await renderApp();
+
+  // 1. Energy slider is hidden behind compact pill until tapped
+  expect(container.querySelector("form.u380")).toBeNull();
+  const energyPill = [
+    ...container.querySelectorAll(
+      'section[aria-labelledby="greeting-name"] button',
+    ),
+  ].find((b) => b.textContent.includes("Ghi năng lượng"));
+  expect(energyPill).toBeDefined();
+  expect(energyPill.getAttribute("aria-expanded")).toBe("false");
+
+  await click(energyPill);
+  expect(energyPill.getAttribute("aria-expanded")).toBe("true");
+  const energyForm = container.querySelector("form.u380");
+  expect(energyForm).not.toBeNull();
+  await click(energyForm.querySelector('button[type="submit"]'));
+  expect(energyPill.textContent).toContain("Năng lượng: 3/5");
+
+  // 2. Quick Actions and TodayPlans/Timetable appear BEFORE collapsed DisciplineSection
+  const homeBlocks = [...container.querySelector("main > div").children];
+  const indexOf = (el) => homeBlocks.indexOf(el);
+  const greeting = container.querySelector('section[aria-labelledby="greeting-name"]');
+  const quickActions = container.querySelector('section[aria-label="Thao tác nhanh"]');
+  const todayPlans = container.querySelector('section[aria-labelledby="today-plans-heading"]');
+  const timetable = container.querySelector('section[aria-labelledby="timetable-heading"]');
+  const discipline = container.querySelector('section[aria-label="Kỷ luật hôm nay"]');
+
+  expect(indexOf(greeting)).toBeLessThan(indexOf(quickActions));
+  expect(indexOf(quickActions)).toBeLessThan(indexOf(todayPlans));
+  expect(indexOf(quickActions)).toBeLessThan(indexOf(timetable));
+  expect(indexOf(todayPlans)).toBeLessThan(indexOf(discipline));
+  expect(indexOf(timetable)).toBeLessThan(indexOf(discipline));
+
+  // 3. Collapsed DisciplineSection shows "Đang tích lũy" (not "Chưa đạt") for today < 70
+  const disciplineToggle = discipline.querySelector(
+    'button[aria-controls="discipline-details-panel"]',
+  );
+  expect(disciplineToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(disciplineToggle.textContent).toMatch(/Kỷ luật \d+\/100/);
+  expect(disciplineToggle.textContent).toContain("Đang tích lũy");
+  expect(disciplineToggle.textContent).not.toContain("Chưa đạt");
+  expect(disciplineToggle.textContent).toContain("Chưa chốt 0/3");
+  expect(
+    container.querySelector('section[aria-labelledby="top3-commitments-heading"]'),
+  ).toBeNull();
+
+  await click(disciplineToggle);
+  expect(disciplineToggle.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    container.querySelector('section[aria-labelledby="top3-commitments-heading"]'),
+  ).not.toBeNull();
+
+  // 4. NotificationModal displays honest PWA background limitation note
+  await click(container.querySelector('button[aria-label="Thông báo nhắc nhở"]'));
+  const notifDialog = container.querySelector('dialog[aria-label="Thông báo nhắc nhở"]');
+  expect(notifDialog.textContent).toContain(
+    "Lưu ý: Nhắc nhở web chỉ tự kiểm tra khi ứng dụng đang mở hoặc khi bạn mở lại ứng dụng; trình duyệt không thể tự reo báo thức khi đã đóng hẳn app.",
+  );
 });

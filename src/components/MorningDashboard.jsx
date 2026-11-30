@@ -13,6 +13,7 @@ import {
   Sun,
   Timer,
   X,
+  Zap,
 } from "lucide-react";
 import {
   formatRainPeriods,
@@ -29,6 +30,8 @@ import { TIMETABLE_DAYS } from "../utils/seedData.js";
 import CheckInStreak from "./CheckInStreak.jsx";
 import CountdownCard from "./CountdownCard.jsx";
 import { QuickNotesCard, WellnessCard } from "./DailyTools.jsx";
+import DisciplineSection, { SleepCurfewBanner } from "./DisciplineSection.jsx";
+import HomeEnergySlider from "./HomeEnergySlider.jsx";
 import Modal from "./Modal.jsx";
 import NeonCheckbox from "./NeonCheckbox.jsx";
 import SmartHints from "./SmartHints.jsx";
@@ -464,6 +467,11 @@ function TodayPlansCard({
                     >
                       {plan.title}
                     </p>
+                    {plan.carriedDays > 0 && (
+                      <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                        Trễ +{plan.carriedDays} ngày
+                      </span>
+                    )}
                     {REPEAT_LABELS[plan.repeat] && (
                       <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
                         {REPEAT_LABELS[plan.repeat]}
@@ -497,6 +505,8 @@ function TodayPlansCard({
 }
 
 export default function MorningDashboard({
+  state,
+  strictMode,
   name,
   sleepingSince = null,
   todayKey,
@@ -519,13 +529,16 @@ export default function MorningDashboard({
   onMarkChoreDone,
   onTogglePlan,
   onSavePlan,
+  onLockCommitments,
+  onUpdateCommitmentStatus,
+  onResolveYesterdayItem,
   onOpenSchedule,
+  onOpenTimetable,
   timetable,
-  onSaveLesson,
-  onDeleteLesson,
 }) {
   const [now, setNow] = useState(() => new Date());
   const [checkingIn, setCheckingIn] = useState(false);
+  const [energyOpen, setEnergyOpen] = useState(false);
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
   const weather = useWeather(now);
@@ -588,13 +601,13 @@ export default function MorningDashboard({
       now={now}
       time={time}
       timetable={timetable}
-      onSave={onSaveLesson}
-      onDelete={onDeleteLesson}
+      onOpenFullTimetable={onOpenTimetable}
     />
   );
 
   const quickActionClass =
     "flex min-h-12 min-[420px]:min-h-11 flex-col items-center justify-center gap-1 rounded-2xl border px-1.5 py-1.5 text-[11px] font-bold leading-tight transition-colors min-[420px]:flex-row min-[420px]:gap-1.5 min-[420px]:text-xs";
+  const savedEnergy = todayLog?.reflection?.energy;
 
   return (
     <>
@@ -624,52 +637,72 @@ export default function MorningDashboard({
         <p className="mt-1 text-xs text-zinc-700 first-letter:uppercase min-[400px]:text-sm dark:text-zinc-300">
           {dateFormat.format(now)}
         </p>
-        {weatherSummary && (
-          <button
-            type="button"
-            onClick={() =>
-              document
-                .getElementById("weather-card")
-                ?.scrollIntoView?.({ behavior: "smooth" })
-            }
-            className="mt-2 inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-blue-300/60 bg-white/80 px-2.5 py-1 text-xs font-semibold text-blue-900 transition-colors hover:bg-white dark:border-blue-300/20 dark:bg-zinc-950/45 dark:text-blue-100 dark:hover:bg-zinc-950/70"
-          >
-            {periods.length > 0 ? (
-              <CloudRain
-                className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-300"
-                aria-hidden="true"
-              />
-            ) : (
-              <CloudSun
-                className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-300"
-                aria-hidden="true"
-              />
+        {(weatherSummary || onSaveReflection) && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {weatherSummary && (
+              <button
+                type="button"
+                onClick={() =>
+                  document
+                    .getElementById("weather-card")
+                    ?.scrollIntoView?.({ behavior: "smooth" })
+                }
+                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-blue-300/60 bg-white/80 px-2.5 py-1 text-xs font-semibold text-blue-900 transition-colors hover:bg-white dark:border-blue-300/20 dark:bg-zinc-950/45 dark:text-blue-100 dark:hover:bg-zinc-950/70"
+              >
+                {periods.length > 0 ? (
+                  <CloudRain
+                    className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-300"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <CloudSun
+                    className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-300"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="truncate">{weatherSummary}</span>
+                <ArrowDown className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                <span className="sr-only"> — xem chi tiết thời tiết</span>
+              </button>
             )}
-            <span className="truncate">{weatherSummary}</span>
-            <ArrowDown className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
-            <span className="sr-only"> — xem chi tiết thời tiết</span>
-          </button>
+            {onSaveReflection && (
+              <button
+                type="button"
+                aria-expanded={energyOpen}
+                aria-controls="home-energy-panel"
+                onClick={() => setEnergyOpen((prev) => !prev)}
+                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-blue-300/60 bg-white/80 px-2.5 py-1 text-xs font-semibold text-blue-900 transition-colors hover:bg-white dark:border-blue-300/20 dark:bg-zinc-950/45 dark:text-blue-100 dark:hover:bg-zinc-950/70"
+              >
+                <Zap
+                  className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-300"
+                  aria-hidden="true"
+                />
+                <span>
+                  {Number.isFinite(savedEnergy)
+                    ? `Năng lượng: ${savedEnergy}/5`
+                    : "Ghi năng lượng"}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+        {energyOpen && onSaveReflection && (
+          <div id="home-energy-panel">
+            <HomeEnergySlider
+              key={activeTodayKey}
+              reflection={todayLog.reflection}
+              onSave={onSaveReflection}
+            />
+          </div>
         )}
       </section>
 
-      <SmartHints
+      <SleepCurfewBanner
+        strictMode={strictMode ?? state?.settings?.strictMode ?? true}
+        sleepCurfewHour={state?.settings?.sleepCurfewHour ?? 23}
         now={now}
-        todayKey={activeTodayKey}
-        periods={periods}
-        lessons={todayLessons}
-        plans={todayPlans}
-        timetable={timetable}
-        birthdays={birthdays}
-        recurringChores={recurringChores}
-        deadlines={deadlines}
-        onMarkChoreDone={onMarkChoreDone}
-        checklist={todayLog.bedtimeChecklist}
-        onSetStep={dailyTools.onSetBedtimeStep}
-        lastExportedAt={lastExportedAt}
-        hasPersonalData={hasPersonalData}
-        onOpenSettings={onOpenSettings}
-        reflection={todayLog.reflection}
-        onSaveReflection={onSaveReflection}
+        sleepingSince={sleepingSince}
+        onStartSleep={onStartSleep}
       />
 
       <section
@@ -745,6 +778,55 @@ export default function MorningDashboard({
       {prioritizeTimetable
         ? [timetableCard, todayPlansCard]
         : [todayPlansCard, timetableCard]}
+
+      <DisciplineSection
+        state={
+          state || {
+            settings: {
+              strictMode: strictMode ?? true,
+              dailyFocusTargetMinutes: 90,
+              sleepCurfewHour: 23,
+            },
+            profile: { sleepingSince },
+            schedulePlans,
+            deadlines,
+            transactions: [],
+            dailyLogs: { ...(dailyLogs || {}), [activeTodayKey]: todayLog },
+          }
+        }
+        strictMode={strictMode}
+        todayKey={activeTodayKey}
+        todayLog={todayLog}
+        now={now}
+        todayPlans={todayPlans}
+        deadlines={deadlines}
+        sleepingSince={sleepingSince}
+        showCurfewBanner={false}
+        onStartSleep={onStartSleep}
+        onLockCommitments={onLockCommitments}
+        onUpdateCommitmentStatus={onUpdateCommitmentStatus}
+        onResolveYesterdayItem={onResolveYesterdayItem}
+      />
+
+      <SmartHints
+        now={now}
+        todayKey={activeTodayKey}
+        periods={periods}
+        lessons={todayLessons}
+        plans={todayPlans}
+        timetable={timetable}
+        birthdays={birthdays}
+        recurringChores={recurringChores}
+        deadlines={deadlines}
+        onMarkChoreDone={onMarkChoreDone}
+        checklist={todayLog.bedtimeChecklist}
+        onSetStep={dailyTools.onSetBedtimeStep}
+        lastExportedAt={lastExportedAt}
+        hasPersonalData={hasPersonalData}
+        onOpenSettings={onOpenSettings}
+        reflection={todayLog.reflection}
+        onSaveReflection={onSaveReflection}
+      />
 
       <CheckInStreak
         todayKey={activeTodayKey}

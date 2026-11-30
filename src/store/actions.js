@@ -16,24 +16,21 @@ import { idleTimer, recordFocus, focusActions } from "./focus.js";
 import {
   entrySchemas,
   isBudgetPeriodDays,
+  isDailyFocusTarget,
+  isSleepCurfewHour,
   isCountdown,
   isHexHash,
   isPositiveInteger,
   isReminderLeadMinutes,
   isSchedulePlan,
   isTheme,
-  isTimetableLesson,
   isWaterGoal,
   nonBlankText,
   normalizeBackup,
   normalizePrepLists,
   schedulePlanDefaults,
 } from "./schema.js";
-import {
-  BEDTIME_STEPS,
-  SUPPLEMENT_SLOTS,
-  TIMETABLE_DAYS,
-} from "../utils/seedData.js";
+import { BEDTIME_STEPS, SUPPLEMENT_SLOTS } from "../utils/seedData.js";
 import { toggleQuest } from "./quests.js";
 import { notice, warn } from "./feedback.js";
 import { fresh } from "./storage.js";
@@ -158,6 +155,21 @@ const VALID_ID = (v) =>
   v !== "prototype";
 const round2 = (n) => Math.round(n * 100) / 100;
 
+function snapshotTargetsFrom(settings) {
+  return {
+    focusTarget: settings.dailyFocusTargetMinutes ?? 90,
+    sleepCurfewHour: settings.sleepCurfewHour ?? 23,
+    dailyBudget: Math.max(
+      1,
+      Math.round((settings.weeklyBudget ?? 500000) / (settings.budgetPeriodDays ?? 7)),
+    ),
+  };
+}
+
+function snapshotDailyTargets(state, log) {
+  log.disciplineTargets ??= snapshotTargetsFrom(state.settings);
+}
+
 function endSleep(ctx) {
   const start = ctx.state.profile.sleepingSince;
   if (!start) return;
@@ -168,6 +180,7 @@ function endSleep(ctx) {
   const log = logFor(ctx.state, ctx.day);
   if (!Number.isSafeInteger(log.sleepMinutes + minutes))
     return warn(ctx, "Tổng số phút ngủ vượt giới hạn.");
+  snapshotDailyTargets(ctx.state, log);
   log.sleepMinutes += minutes;
   log.sleepStartAt = start;
   log.sleepEndAt = ctx.iso;
@@ -181,6 +194,86 @@ function endSleep(ctx) {
 
 const handlers = {
   sync() {},
+  lockDailyCommitments(ctx, items) {
+    const log = logFor(ctx.state, ctx.day);
+    if (log.commitmentsLocked)
+      return warn(ctx, "Cam kết hôm nay đã khóa, không thể sửa danh sách.");
+    if (!Array.isArray(items) || items.length !== 3)
+      return warn(ctx, "Cần nhập đúng 3 cam kết.");
+
+    const previous = [...log.commitments];
+    const commitments = [];
+    for (const item of items) {
+      const title = typeof item === "string" ? item : item?.title;
+      if (!nonBlankText(title)) return warn(ctx, "Tên cam kết không được để trống.");
+      const trimmed = title.trim();
+      // Titles may repeat; prefer the matching carry count when the draft supplies it.
+      const suppliedDays = Math.max(0, Number(item.carriedDays) || 0);
+      let index = previous.findIndex((entry) => entry.title === trimmed && entry.carriedDays === suppliedDays);
+      if (index < 0) index = previous.findIndex((entry) => entry.title === trimmed);
+      const retained = index < 0 ? null : previous.splice(index, 1)[0];
+      const carriedDays = retained?.carriedDays ?? suppliedDays;
+      if (!Number.isSafeInteger(carriedDays)) return warn(ctx, "Số ngày dời việc không hợp lệ.");
+      commitments.push({
+        id: retained?.id ?? `${ctx.id}-${commitments.length + 1}`,
+        title: trimmed, status: "pending", failReason: "", carriedDays,
+      });
+    }
+    snapshotDailyTargets(ctx.state, log);
+    log.commitments = commitments;
+    log.commitmentsLocked = true;
+    feedback(ctx, "Đã khóa 3 cam kết bắt buộc hôm nay.");
+  },
+  updateCommitmentStatus(ctx, commitmentId, status, failReason = "") {
+    const item = logFor(ctx.state, ctx.day).commitments.find((entry) => entry.id === commitmentId);
+    if (!item || !["done", "failed", "pending"].includes(status))
+      return warn(ctx, "Cam kết hoặc trạng thái không hợp lệ.");
+    if (status === "failed" && !nonBlankText(failReason))
+      return warn(ctx, "Bắt buộc nhập lý do khi đánh dấu thất bại.");
+    item.status = status;
+    item.failReason = status === "failed" ? failReason.trim() : "";
+    feedback(ctx, "Đã cập nhật trạng thái cam kết.", "tick");
+  },
+  resolveYesterdayItem(ctx, payload) {
+    const { kind, id, sourceDate, action, reason } = payload || {};
+    if (!isDateKey(sourceDate) || sourceDate !== addDaysToKey(ctx.day, -1) ||
+        !["commitment", "plan"].includes(kind) || !["carry", "drop"].includes(action))
+      return warn(ctx, "Yêu cầu xử lý việc hôm qua không hợp lệ.");
+    if (action === "drop" && !nonBlankText(reason))
+      return warn(ctx, "Bắt buộc nhập lý do bỏ việc.");
+
+    const { state } = ctx;
+    const isPlan = kind === "plan";
+    const item = isPlan
+      ? state.schedulePlans.find((p) => p.id === id && p.date === sourceDate && p.repeat === "none" && !p.completed)
+      : state.dailyLogs[sourceDate]?.commitments.find((c) => c.id === id && c.status === "pending");
+    if (!item) return warn(ctx, "Việc hôm qua đã được xử lý hoặc không tồn tại.");
+
+    const today = logFor(state, ctx.day);
+    if (action === "drop") {
+      if (isPlan) removeEntry(state.schedulePlans, id);
+      else Object.assign(item, { status: "failed", failReason: reason.trim() });
+      today.droppedTasks.push({
+        id: ctx.id, title: item.title, sourceDate, reason: reason.trim(), droppedAt: ctx.iso,
+      });
+      return feedback(ctx, "Đã ghi nhận bỏ việc vào lịch sử.", "tick", "warning");
+    }
+
+    const carriedDays = (item.carriedDays || 0) + 1;
+    if (!Number.isSafeInteger(carriedDays)) return warn(ctx, "Số ngày dời việc vượt giới hạn.");
+    if (isPlan) {
+      Object.assign(item, { date: ctx.day, carriedDays });
+    } else {
+      Object.assign(item, { status: "failed", failReason: "Dời sang hôm nay" });
+      const carried = { id: ctx.id, title: item.title, carriedDays };
+      if (!today.commitmentsLocked && today.commitments.length < 3) {
+        today.commitments.push({ ...carried, status: "pending", failReason: "" });
+      } else {
+        state.schedulePlans.push({ ...structuredClone(schedulePlanDefaults), ...carried, date: ctx.day });
+      }
+    }
+    feedback(ctx, "Đã dời việc sang hôm nay.");
+  },
   toggleHabit: (ctx, id, desired, seenDay) =>
     toggleQuest(
       ctx,
@@ -234,8 +327,28 @@ const handlers = {
     if (ctx.timer.tagId === id) ctx.timer.tagId = ctx.state.tags[0].id;
   },
   ...focusActions,
+  completeTimerEarly(ctx) {
+    const log = logFor(ctx.state, ctx.day);
+    const recordedCount = log.focusSessions.length;
+    focusActions.completeTimerEarly(ctx);
+    if (log.focusSessions.length > recordedCount)
+      snapshotDailyTargets(ctx.state, log);
+  },
+  cancelTimer(ctx, reason) {
+    const log = logFor(ctx.state, ctx.day);
+    const recordedCount = log.abortedFocusSessions.length;
+    focusActions.cancelTimer(ctx, reason);
+    if (log.abortedFocusSessions.length > recordedCount)
+      snapshotDailyTargets(ctx.state, log);
+  },
   startSleep(ctx) {
     if (ctx.state.profile.sleepingSince) return;
+    const log = logFor(ctx.state, ctx.day);
+    const hour = new Date(ctx.now).getHours();
+    const { sleepCurfewHour = 23, resetHour } = ctx.state.settings;
+    snapshotDailyTargets(ctx.state, log);
+    if ((hour >= 18 || hour < resetHour) && log.sleepCurfewMet === null)
+      log.sleepCurfewMet = hour >= 18 && hour < sleepCurfewHour;
     ctx.state.profile.sleepingSince = ctx.iso;
     feedback(ctx, "Chúc ngủ ngon!", "tick");
   },
@@ -245,6 +358,7 @@ const handlers = {
     if (!ctx.ok) return;
     const log = logFor(ctx.state, ctx.day);
     if (log.checkedInAt) return;
+    snapshotDailyTargets(ctx.state, log);
     log.checkedInAt = ctx.iso;
     const { stat, xp, coins } = DAILY_CHECK_IN_REWARD;
     award(ctx.state, ctx.day, stat, xp, coins);
@@ -335,31 +449,6 @@ const handlers = {
       ctx.sound = "success";
     }
   },
-  saveTimetableLesson(ctx, day, lessonId, draft) {
-    if (!TIMETABLE_DAYS.includes(day) || !isTimetableLesson(draft))
-      return warn(ctx, "Kiểm tra tên môn và giờ bắt đầu, kết thúc.");
-    const lessons = ctx.state.timetable[day];
-    const lesson = {
-      id: lessonId ?? ctx.id,
-      subject: draft.subject.trim(),
-      startTime: draft.startTime,
-      endTime: draft.endTime,
-      note: draft.note.trim(),
-    };
-    if (lessonId == null) {
-      lessons.push(lesson);
-      return;
-    }
-    const index = lessons.findIndex((item) => item.id === lessonId);
-    if (index < 0) return warn(ctx, "Môn học này đã bị xóa.");
-    lessons[index] = lesson;
-  },
-  deleteTimetableLesson(ctx, day, lessonId) {
-    if (!TIMETABLE_DAYS.includes(day)) return;
-    ctx.state.timetable[day] = ctx.state.timetable[day].filter(
-      (item) => item.id !== lessonId,
-    );
-  },
   saveSchedulePlan(ctx, planId, draft) {
     const plans = ctx.state.schedulePlans;
     const existing =
@@ -373,6 +462,7 @@ const handlers = {
       id: planId ?? ctx.id,
       date: candidate.date,
       title: candidate.title.trim(),
+      carriedDays: candidate.carriedDays,
       startTime: candidate.startTime,
       endTime: candidate.endTime,
       category: candidate.category,
@@ -445,6 +535,7 @@ const handlers = {
         completed: false,
         repeat: "none",
         completedDates: [],
+        carriedDays: 0,
       });
     });
     feedback(ctx, "Đã tạo 4 lịch ôn ngắt quãng (1–3–7–14 ngày).", "success");
@@ -922,6 +1013,12 @@ const handlers = {
     if (name.trim()) ctx.state.profile.name = name.trim();
   },
   updateSettings(ctx, changes) {
+    if (changes && Object.hasOwn(changes, "strictMode") && typeof changes.strictMode !== "boolean")
+      return warn(ctx, "Chế độ kỷ luật không hợp lệ.");
+    if (changes && Object.hasOwn(changes, "dailyFocusTargetMinutes") && !isDailyFocusTarget(changes.dailyFocusTargetMinutes))
+      return warn(ctx, "Mục tiêu tập trung phải từ 15 đến 600 phút.");
+    if (changes && Object.hasOwn(changes, "sleepCurfewHour") && !isSleepCurfewHour(changes.sleepCurfewHour))
+      return warn(ctx, "Giờ giới nghiêm phải từ 20 đến 23 giờ.");
     if (
       changes &&
       Object.hasOwn(changes, "weeklyBudget") &&
@@ -972,7 +1069,25 @@ const handlers = {
     const changesWaterGoal = changes && Object.hasOwn(changes, "waterGoal");
     if (changesWaterGoal && !isWaterGoal(changes.waterGoal))
       return warn(ctx, "Mục tiêu nước phải là số nguyên dương.");
-    Object.assign(ctx.state.settings, changes);
+    const { settings, dailyLogs } = ctx.state;
+    const changesTargets = changes && [
+      "dailyFocusTargetMinutes",
+      "sleepCurfewHour",
+      "weeklyBudget",
+      "budgetPeriodDays",
+    ].some(
+      (key) => Object.hasOwn(changes, key) && changes[key] !== settings[key],
+    );
+    if (changesTargets) {
+      const prevTargets = snapshotTargetsFrom(settings);
+      for (const [dayKey, log] of Object.entries(dailyLogs)) {
+        if (dayKey < ctx.day && log.disciplineTargets == null)
+          log.disciplineTargets = { ...prevTargets };
+      }
+    }
+    Object.assign(settings, changes);
+    if (changesTargets && dailyLogs[ctx.day])
+      dailyLogs[ctx.day].disciplineTargets = snapshotTargetsFrom(settings);
     if (changesWaterGoal) {
       const day = getLogicalDateKey(
         new Date(ctx.now),
@@ -1033,8 +1148,13 @@ export function transition(snapshot, command, now) {
       timer.mode !== "stopwatch" &&
       timer.status === "running" &&
       timer.targetEndTime <= now
-    )
-      recordFocus(ctx, timer.plannedMinutes, true, timer.targetEndTime);
+    ) {
+      const endedAt = timer.targetEndTime;
+      recordFocus(ctx, timer.plannedMinutes, true, endedAt);
+      // A countdown that finished in the background may belong to an earlier day.
+      const focusDay = getLogicalDateKey(new Date(endedAt), state.settings.resetHour);
+      snapshotDailyTargets(state, logFor(state, focusDay));
+    }
     advanceDay(state, ctx.day, ctx.notices);
   }
   handlers[command.type](ctx, ...(command.args || []));

@@ -4,6 +4,7 @@ import {
   BarChart3,
   Cake,
   Check,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -83,6 +84,25 @@ const QUICK_AMOUNT_DELTAS = [
 
 function formatMoney(amount) {
   return `${Number(amount || 0).toLocaleString("vi-VN")}₫`;
+}
+
+function VaultDisclosure({ title, icon: Icon, summary, children }) {
+  return (
+    <details className="group border-t u213-divider">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-500 [&::-webkit-details-marker]:hidden">
+        <Icon className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300" aria-hidden="true" />
+        <span className="min-w-0 flex-1 text-sm font-bold u213-ink">{title}</span>
+        <span className="min-w-0 max-w-[45%] break-words text-right text-xs u213-muted">
+          {summary}
+        </span>
+        <ChevronDown
+          className="h-4 w-4 shrink-0 u213-muted motion-safe:transition-transform group-open:rotate-180"
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="space-y-2.5 pb-2 pt-1">{children}</div>
+    </details>
+  );
 }
 
 function BudgetSetupForm({
@@ -1683,6 +1703,7 @@ export default function VaultTab({
   const [txFilter, setTxFilter] = useState("all"); // "all" | "expense" | "income"
   const [selectedTxMonth, setSelectedTxMonth] = useState("all");
   const [txQuery, setTxQuery] = useState("");
+  const [showAllTransactions, setShowAllTransactions] = useState(false);
   const [chartDays, setChartDays] = useState(7);
   const [txModal, setTxModal] = useState(null);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
@@ -1756,36 +1777,42 @@ export default function VaultTab({
 
   const txMonthOptions = useMemo(() => {
     const keys = new Set([currentMonthKey]);
+    if (selectedTxMonth !== "all") keys.add(selectedTxMonth);
     for (const tx of state.transactions || []) {
       if (typeof tx.dateKey === "string" && /^\d{4}-\d{2}/.test(tx.dateKey)) {
         keys.add(tx.dateKey.slice(0, 7));
       }
     }
     return [...keys].sort((a, b) => b.localeCompare(a));
-  }, [state.transactions, currentMonthKey]);
+  }, [state.transactions, currentMonthKey, selectedTxMonth]);
 
+  const monthTransactions = useMemo(
+    () =>
+      (state.transactions || []).filter(
+        (tx) =>
+          selectedTxMonth === "all" || tx.dateKey?.startsWith(selectedTxMonth),
+      ),
+    [state.transactions, selectedTxMonth],
+  );
   const filteredTransactions = useMemo(() => {
-    const items = state.transactions || [];
     const query = txQuery.trim().toLowerCase();
-    return items
-      .filter((tx) => {
-        if (txFilter !== "all" && tx.type !== txFilter) return false;
-        if (
-          selectedTxMonth !== "all" &&
-          !tx.dateKey?.startsWith(selectedTxMonth)
-        ) {
-          return false;
-        }
-        if (query && !tx.title.toLowerCase().includes(query)) return false;
-        return true;
-      })
+    return monthTransactions
+      .filter(
+        (tx) =>
+          (txFilter === "all" || tx.type === txFilter) &&
+          (!query || tx.title.toLowerCase().includes(query)),
+      )
       .sort((a, b) => {
         if (a.dateKey !== b.dateKey) return b.dateKey.localeCompare(a.dateKey);
         return (b.createdAt || "").localeCompare(a.createdAt || "");
       });
-  }, [state.transactions, txFilter, selectedTxMonth, txQuery]);
+  }, [monthTransactions, txFilter, txQuery]);
+  const visibleTransactions = showAllTransactions
+    ? filteredTransactions
+    : filteredTransactions.slice(0, 5);
 
   const debts = state.debts || [];
+  const unsettledDebtCount = debts.filter((debt) => !debt.settled).length;
   const lentDebts = debts.filter((d) => d.direction === "lent");
   const borrowedDebts = debts.filter((d) => d.direction === "borrowed");
 
@@ -1812,6 +1839,10 @@ export default function VaultTab({
         .sort((a, b) => a.daysLeft - b.daysLeft),
     [state.birthdays, calendarTodayKey],
   );
+
+  const upcomingBirthdayCount = sortedBirthdays.filter(
+    (item) => item.daysLeft <= 7,
+  ).length;
 
   const filteredNotes = useMemo(() => {
     const query = noteQuery.trim().toLowerCase();
@@ -1948,7 +1979,10 @@ export default function VaultTab({
                 key={key}
                 type="button"
                 aria-pressed={txFilter === key}
-                onClick={() => setTxFilter(key)}
+                onClick={() => {
+                  setTxFilter(key);
+                  setShowAllTransactions(false);
+                }}
                 className={`rounded-lg px-2 py-1 text-[11px] font-bold ${
                   txFilter === key
                     ? "bg-violet-600 text-white dark:bg-violet-500"
@@ -1972,14 +2006,20 @@ export default function VaultTab({
               aria-label="Tìm kiếm giao dịch"
               placeholder="Tìm giao dịch..."
               value={txQuery}
-              onChange={(e) => setTxQuery(e.target.value)}
+              onChange={(e) => {
+                setTxQuery(e.target.value);
+                setShowAllTransactions(false);
+              }}
               className="u213-control w-full rounded-xl py-1.5 pl-8 pr-2.5 text-xs"
             />
           </label>
           <select
             aria-label="Lọc theo tháng"
             value={selectedTxMonth}
-            onChange={(e) => setSelectedTxMonth(e.target.value)}
+            onChange={(e) => {
+              setSelectedTxMonth(e.target.value);
+              setShowAllTransactions(false);
+            }}
             className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
           >
             <option value="all">Tất cả</option>
@@ -1994,7 +2034,7 @@ export default function VaultTab({
           </select>
           <button
             type="button"
-            disabled={!(state.transactions || []).length}
+            disabled={monthTransactions.length === 0}
             onClick={() =>
               downloadTransactionsCsv(state.transactions || [], selectedTxMonth)
             }
@@ -2006,8 +2046,8 @@ export default function VaultTab({
         </div>
 
         {filteredTransactions.length ? (
-          <ul className="space-y-1.5">
-            {filteredTransactions.map((tx) => (
+          <ul id="recent-transactions" className="space-y-1.5">
+            {visibleTransactions.map((tx) => (
               <li
                 key={tx.id}
                 className="u213-row flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
@@ -2055,20 +2095,25 @@ export default function VaultTab({
         ) : (
           <p className="text-xs u213-muted">Chưa có giao dịch nào.</p>
         )}
+        {filteredTransactions.length > 5 && (
+          <button
+            type="button"
+            aria-controls="recent-transactions"
+            aria-expanded={showAllTransactions}
+            onClick={() => setShowAllTransactions((current) => !current)}
+            className="u213-control flex min-h-10 w-full items-center justify-center rounded-xl px-3 text-xs font-semibold"
+          >
+            {showAllTransactions ? "Thu gọn" : `Xem tất cả (${filteredTransactions.length})`}
+          </button>
+        )}
       </section>
 
-      <section
-        aria-labelledby="category-chart-heading"
-        className="space-y-2.5 border-t u213-divider pt-3"
+      <VaultDisclosure
+        title="Chi tiêu theo danh mục"
+        icon={BarChart3}
+        summary={`${formatMoney(categoryBreakdown.totalExpense)} / ${chartDays} ngày`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2
-            id="category-chart-heading"
-            className="flex items-center gap-1.5 text-sm font-bold u213-ink"
-          >
-            <BarChart3 className="h-4 w-4 text-sky-600 dark:text-sky-300" aria-hidden="true" />
-            Chi tiêu theo danh mục
-          </h2>
+        <div className="flex justify-end">
           <div className="flex gap-1">
             {[7, 30].map((d) => (
               <button
@@ -2112,20 +2157,14 @@ export default function VaultTab({
             Chưa có khoản chi trong {chartDays} ngày qua.
           </p>
         )}
-      </section>
+      </VaultDisclosure>
 
-      <section
-        aria-labelledby="debts-heading"
-        className="space-y-2.5 border-t u213-divider pt-3"
+      <VaultDisclosure
+        title="Sổ vay mượn"
+        icon={HandCoins}
+        summary={`${unsettledDebtCount} khoản chưa trả`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2
-            id="debts-heading"
-            className="flex items-center gap-1.5 text-sm font-bold u213-ink"
-          >
-            <HandCoins className="h-4 w-4 text-amber-600 dark:text-amber-300" aria-hidden="true" />
-            Sổ vay mượn
-          </h2>
+        <div className="flex justify-end">
           <button
             type="button"
             onClick={() => setDebtModal({ debt: null })}
@@ -2222,20 +2261,14 @@ export default function VaultTab({
         ) : (
           <p className="text-xs u213-muted">Chưa có khoản vay mượn nào.</p>
         )}
-      </section>
+      </VaultDisclosure>
 
-      <section
-        aria-labelledby="savings-heading"
-        className="space-y-2.5 border-t u213-divider pt-3"
+      <VaultDisclosure
+        title="Quỹ tiết kiệm"
+        icon={PiggyBank}
+        summary={`${savingsGoals.length} quỹ`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2
-            id="savings-heading"
-            className="flex items-center gap-1.5 text-sm font-bold u213-ink"
-          >
-            <PiggyBank className="h-4 w-4 text-violet-600 dark:text-violet-300" aria-hidden="true" />
-            Quỹ tiết kiệm
-          </h2>
+        <div className="flex justify-end">
           <button
             type="button"
             onClick={() => setGoalModal({ goal: null })}
@@ -2319,11 +2352,11 @@ export default function VaultTab({
         ) : (
           <p className="text-xs u213-muted">Chưa có mục tiêu tiết kiệm.</p>
         )}
-      </section>
+      </VaultDisclosure>
     </div>
   );
 
-  const choresAndBirthdaysContent = (
+  const utilitiesContent = (
     <div className="space-y-4 u213-section">
       <section aria-labelledby="chores-heading" className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2412,77 +2445,6 @@ export default function VaultTab({
           </ul>
         ) : (
           <p className="text-xs u213-muted">Chưa có việc định kỳ nào.</p>
-        )}
-      </section>
-
-      <section
-        aria-labelledby="birthdays-heading"
-        className="space-y-2.5 border-t u213-divider pt-3"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2
-            id="birthdays-heading"
-            className="flex items-center gap-1.5 text-sm font-bold u213-ink"
-          >
-            <Cake className="h-4 w-4 text-pink-600 dark:text-pink-300" aria-hidden="true" />
-            Sổ sinh nhật
-          </h2>
-          <button
-            type="button"
-            onClick={() => setBirthdayModal({ birthday: null })}
-            className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            Thêm sinh nhật
-          </button>
-        </div>
-
-        {sortedBirthdays.length ? (
-          <ul className="space-y-1.5">
-            {sortedBirthdays.map((item) => (
-              <li
-                key={item.id}
-                className="u213-row flex items-center justify-between gap-2 rounded-xl border p-2.5 text-xs"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold u213-ink">
-                    {item.name}
-                  </p>
-                  <p className="u213-muted">
-                    <span className="font-mono">
-                      {String(item.day).padStart(2, "0")}/
-                      {String(item.month).padStart(2, "0")}
-                    </span>{" "}
-                    ·{" "}
-                    {item.daysLeft === 0
-                      ? "Hôm nay!"
-                      : `Còn ${item.daysLeft} ngày`}
-                    {item.note ? ` · ${item.note}` : ""}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    aria-label={`Sửa sinh nhật ${item.name}`}
-                    onClick={() => setBirthdayModal({ birthday: item })}
-                    className="u213-control inline-flex h-8 w-8 items-center justify-center rounded-lg"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Xóa sinh nhật ${item.name}`}
-                    onClick={() => onDeleteBirthday(item.id)}
-                    className="u213-control u213-delete inline-flex h-8 w-8 items-center justify-center rounded-lg"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-xs u213-muted">Chưa lưu sinh nhật nào.</p>
         )}
       </section>
 
@@ -2586,6 +2548,80 @@ export default function VaultTab({
           </p>
         )}
       </section>
+
+      <VaultDisclosure
+        title="Sổ sinh nhật"
+        icon={Cake}
+        summary={
+          <>
+            {sortedBirthdays.length} sinh nhật
+            {upcomingBirthdayCount > 0 && (
+              <span className="block font-semibold text-pink-700 dark:text-pink-300">
+                {upcomingBirthdayCount} trong 7 ngày tới
+              </span>
+            )}
+          </>
+        }
+      >
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setBirthdayModal({ birthday: null })}
+            className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Thêm sinh nhật
+          </button>
+        </div>
+
+        {sortedBirthdays.length ? (
+          <ul className="space-y-1.5">
+            {sortedBirthdays.map((item) => (
+              <li
+                key={item.id}
+                className="u213-row flex items-center justify-between gap-2 rounded-xl border p-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold u213-ink">
+                    {item.name}
+                  </p>
+                  <p className="u213-muted">
+                    <span className="font-mono">
+                      {String(item.day).padStart(2, "0")}/
+                      {String(item.month).padStart(2, "0")}
+                    </span>{" "}
+                    ·{" "}
+                    {item.daysLeft === 0
+                      ? "Hôm nay!"
+                      : `Còn ${item.daysLeft} ngày`}
+                    {item.note ? ` · ${item.note}` : ""}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Sửa sinh nhật ${item.name}`}
+                    onClick={() => setBirthdayModal({ birthday: item })}
+                    className="u213-control inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Xóa sinh nhật ${item.name}`}
+                    onClick={() => onDeleteBirthday(item.id)}
+                    className="u213-control u213-delete inline-flex h-8 w-8 items-center justify-center rounded-lg"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs u213-muted">Chưa lưu sinh nhật nào.</p>
+        )}
+      </VaultDisclosure>
     </div>
   );
 
@@ -2796,9 +2832,9 @@ export default function VaultTab({
           },
           {
             key: "chores",
-            label: "Định kỳ",
+            label: "Tiện ích",
             icon: Repeat,
-            content: choresAndBirthdaysContent,
+            content: utilitiesContent,
           },
           {
             key: "notes",

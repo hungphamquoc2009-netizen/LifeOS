@@ -10,11 +10,13 @@ import {
   Dumbbell,
   Flag,
   Flame,
+  Lock,
   Moon,
   Pause,
   Pencil,
   Play,
   Plus,
+  Shield,
   Sparkles,
   Square,
   Sun,
@@ -38,12 +40,14 @@ import {
   getWeekdayShort,
 } from "../utils/dateUtils.js";
 import { MIN_EARLY_COMPLETE_MINUTES } from "../utils/gameMath.js";
+import { playTimerDone } from "../utils/sound.js";
 import { requestScreenWakeLock } from "../utils/wakeLock.js";
 import {
   computeMonthlySummary,
   computeWeeklySummary,
 } from "../utils/weeklySummary.js";
 import { getWorkoutHeatmap, getWorkoutRecords } from "../utils/workoutStats.js";
+import { StrictAbortModal } from "./DisciplineSection.jsx";
 import FlipFocusTimer from "./FlipFocusTimer.jsx";
 import Modal from "./Modal.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
@@ -150,7 +154,10 @@ function ExamTrendChart({ entries }) {
 }
 
 export default function TrainTab({
+  subTabTarget,
   state,
+  strictMode: strictModeProp,
+  vaultLocked = false,
   timer,
   todayKey,
   todayLog,
@@ -177,12 +184,18 @@ export default function TrainTab({
   const [customMinutes, setCustomMinutes] = useState(
     String(timer.plannedMinutes),
   );
+  const [showCustomDuration, setShowCustomDuration] = useState(false);
+  const [showDeadlinePicker, setShowDeadlinePicker] = useState(false);
+  const [showAmbientPicker, setShowAmbientPicker] = useState(false);
   const [showAddTag, setShowAddTag] = useState(false);
+  const [editingTags, setEditingTags] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const [newTagStat, setNewTagStat] = useState("INT");
   const [isEarlyModalOpen, setIsEarlyModalOpen] = useState(false);
+  const [isAbortModalOpen, setIsAbortModalOpen] = useState(false);
   const [breakTimer, setBreakTimer] = useState(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const prevBreakStatusRef = useRef(null);
 
   const [ambientMode, setAmbientMode] = useState("off");
   const [ambientVol, setAmbientVol] = useState(35);
@@ -201,6 +214,7 @@ export default function TrainTab({
   const [pickedMonthKey, setPickedMonthKey] = useState(null);
   const selectedMonthKey = pickedMonthKey ?? todayKey.slice(0, 7);
 
+  const [showExamForm, setShowExamForm] = useState(false);
   const [examSubjectFilter, setExamSubjectFilter] = useState("all");
   const [editingExamId, setEditingExamId] = useState(null);
   const [examSubject, setExamSubject] = useState("");
@@ -224,6 +238,15 @@ export default function TrainTab({
       setBreakTimer(null);
     }
   }, [timer.status]);
+
+  useEffect(() => {
+    const prev = prevBreakStatusRef.current;
+    const current = breakTimer?.status ?? null;
+    prevBreakStatusRef.current = current;
+    if (prev === "running" && current === "done") {
+      playTimerDone(state.settings.soundEnabled);
+    }
+  }, [breakTimer?.status, state.settings.soundEnabled]);
 
   useEffect(() => {
     if (timer.status !== "running" && !sleepingSince && !isBreakRunning) {
@@ -323,6 +346,7 @@ export default function TrainTab({
 
   const isStopwatch = timer.mode === "stopwatch";
   const isIdle = timer.status === "idle";
+  const strictMode = strictModeProp ?? state?.settings?.strictMode ?? true;
   const { status: timerStatus, targetEndTime, plannedMinutes } = timer;
   const {
     dailyLogs,
@@ -392,6 +416,7 @@ export default function TrainTab({
     const mins = Number(customMinutes);
     if (!Number.isInteger(mins) || mins < 1 || mins > 180) return;
     setTimerMinutes(mins);
+    setShowCustomDuration(false);
   };
 
   const submitTag = async (event) => {
@@ -410,6 +435,14 @@ export default function TrainTab({
       return;
     }
     void onCompleteTimerEarly();
+  };
+
+  const requestCancelTimer = () => {
+    if (strictMode && (timerStatus === "running" || timerStatus === "paused")) {
+      setIsAbortModalOpen(true);
+      return;
+    }
+    void onCancelTimer?.();
   };
 
   const startBreak = (minutes) => {
@@ -513,7 +546,10 @@ export default function TrainTab({
       dateKey: examDateKey,
       mistakeNote: examMistakeNote.trim(),
     });
-    if (ok) resetExamForm();
+    if (ok) {
+      resetExamForm();
+      setShowExamForm(false);
+    }
   };
 
   const last7Keys = useMemo(() => getLastNDaysKeys(7, todayKey), [todayKey]);
@@ -677,6 +713,15 @@ export default function TrainTab({
         </div>
       )}
 
+      {strictMode && (
+        <div className="flex justify-center">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/15 dark:text-rose-300">
+            <Shield className="h-3 w-3 shrink-0" aria-hidden="true" />
+            Chế độ Siết
+          </span>
+        </div>
+      )}
+
       <FlipFocusTimer
         seconds={displaySeconds}
         progress={progress}
@@ -694,7 +739,7 @@ export default function TrainTab({
         }}
         onReset={() => {
           if (completion !== null) setCompletedCountdown(null);
-          else void onCancelTimer();
+          else requestCancelTimer();
         }}
         onComplete={handleEarlyComplete}
         context={
@@ -745,8 +790,18 @@ export default function TrainTab({
                 >
                   +1 phút
                 </button>
+                {isIdle && (
+                  <button
+                    type="button"
+                    className="u100-more"
+                    aria-expanded={showCustomDuration}
+                    onClick={() => setShowCustomDuration((prev) => !prev)}
+                  >
+                    Tùy chỉnh
+                  </button>
+                )}
               </div>
-              {isIdle && (
+              {isIdle && showCustomDuration && (
                 <form onSubmit={applyCustomMinutes} className="flex gap-2">
                   <input
                     type="number"
@@ -824,71 +879,112 @@ export default function TrainTab({
         </div>
       )}
 
-      {isIdle && openDeadlines.length > 0 && (
-        <div className="space-y-1.5 border-t u213-divider pt-3">
-          <label className="flex items-center gap-1.5 text-xs font-bold u213-muted">
-            <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-            Gắn với Deadline (tùy chọn)
-          </label>
-          <select
-            aria-label="Gắn với Deadline"
-            value={timer.deadlineId || ""}
-            onChange={(e) => onSetTimerDeadline?.(e.target.value || null)}
-            className="u213-control w-full rounded-xl px-2.5 py-2 text-xs"
-          >
-            <option value="">Không gắn deadline</option>
-            {openDeadlines.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.title} ({formatDisplayDate(item.dueDate, true)})
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-
       <div className="space-y-2 border-t u213-divider pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 text-xs font-bold u213-muted">
-            <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Âm thanh nền offline
-          </span>
-          <div className="flex gap-1">
-            {AMBIENT_MODES.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                aria-pressed={ambientMode === opt.value}
-                onClick={() => setAmbientMode(opt.value)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                  ambientMode === opt.value
-                    ? "bg-violet-600 text-white dark:bg-violet-500"
-                    : "u213-control"
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+        <div className="flex flex-wrap gap-1.5">
+          {isIdle && openDeadlines.length > 0 && (
+            <button
+              type="button"
+              aria-expanded={showDeadlinePicker}
+              onClick={() => setShowDeadlinePicker((prev) => !prev)}
+              className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                showDeadlinePicker || linkedDeadline
+                  ? "border-violet-600 bg-violet-500/10 text-violet-700 dark:border-violet-400 dark:text-violet-300"
+                  : "u213-control"
+              }`}
+            >
+              <Flag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {linkedDeadline ? linkedDeadline.title : "Gắn Deadline"}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            aria-expanded={showAmbientPicker}
+            onClick={() => setShowAmbientPicker((prev) => !prev)}
+            className={`inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+              showAmbientPicker || ambientMode !== "off"
+                ? "border-violet-600 bg-violet-500/10 text-violet-700 dark:border-violet-400 dark:text-violet-300"
+                : "u213-control"
+            }`}
+          >
+            <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {ambientMode !== "off"
+                ? `Âm thanh: ${AMBIENT_MODES.find((opt) => opt.value === ambientMode)?.label}`
+                : "Âm thanh"}
+            </span>
+          </button>
         </div>
-        {ambientMode !== "off" && (
-          <label className="flex items-center gap-2 text-xs u213-muted">
-            <span>Âm lượng</span>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              value={ambientVol}
-              aria-label="Âm lượng âm thanh nền"
-              onChange={(e) => {
-                const next = Number(e.target.value);
-                ambientVolumeRef.current = next;
-                setAmbientVol(next);
-                setAmbientVolume(next / 100);
-              }}
-              className="flex-1 cursor-pointer accent-violet-500"
-            />
-            <span className="w-8 text-right font-mono">{ambientVol}%</span>
-          </label>
+
+        {showDeadlinePicker && isIdle && openDeadlines.length > 0 && (
+          <div className="u213-row space-y-1.5 rounded-2xl border p-2.5">
+            <label className="flex items-center gap-1.5 text-xs font-bold u213-muted">
+              <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+              Gắn với Deadline (tùy chọn)
+            </label>
+            <select
+              aria-label="Gắn với Deadline"
+              value={timer.deadlineId || ""}
+              onChange={(e) => onSetTimerDeadline?.(e.target.value || null)}
+              className="u213-control w-full rounded-xl px-2.5 py-2 text-xs"
+            >
+              <option value="">Không gắn deadline</option>
+              {openDeadlines.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title} ({formatDisplayDate(item.dueDate, true)})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {showAmbientPicker && (
+          <div className="u213-row space-y-2 rounded-2xl border p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold u213-muted">
+                <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Âm thanh nền offline
+              </span>
+              <div className="flex gap-1">
+                {AMBIENT_MODES.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={ambientMode === opt.value}
+                    onClick={() => setAmbientMode(opt.value)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                      ambientMode === opt.value
+                        ? "bg-violet-600 text-white dark:bg-violet-500"
+                        : "u213-control"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {ambientMode !== "off" && (
+              <label className="flex items-center gap-2 text-xs u213-muted">
+                <span>Âm lượng</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={ambientVol}
+                  aria-label="Âm lượng âm thanh nền"
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    ambientVolumeRef.current = next;
+                    setAmbientVol(next);
+                    setAmbientVolume(next / 100);
+                  }}
+                  className="flex-1 cursor-pointer accent-violet-500"
+                />
+                <span className="w-8 text-right font-mono">{ambientVol}%</span>
+              </label>
+            )}
+          </div>
         )}
       </div>
 
@@ -898,16 +994,28 @@ export default function TrainTab({
             <Tag className="h-3.5 w-3.5" aria-hidden="true" />
             Nhãn tập trung
           </span>
-          {isIdle && (
-            <button
-              type="button"
-              onClick={() => setShowAddTag((prev) => !prev)}
-              className="u213-control inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Thêm nhãn
-            </button>
-          )}
+          <div className="flex items-center gap-1.5">
+            {tags.length > 1 && (
+              <button
+                type="button"
+                aria-pressed={editingTags}
+                onClick={() => setEditingTags((prev) => !prev)}
+                className="u213-control inline-flex h-8 items-center rounded-xl px-2.5 text-xs font-semibold"
+              >
+                {editingTags ? "Xong" : "Sửa"}
+              </button>
+            )}
+            {isIdle && (
+              <button
+                type="button"
+                onClick={() => setShowAddTag((prev) => !prev)}
+                className="u213-control inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Thêm nhãn
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-1.5">
@@ -934,11 +1042,14 @@ export default function TrainTab({
                   />
                   {tag.name}
                 </button>
-                {tags.length > 1 && (isIdle || !selected) && (
+                {editingTags && tags.length > 1 && (isIdle || !selected) && (
                   <button
                     type="button"
                     aria-label={`Xóa nhãn ${tag.name}`}
-                    onClick={() => onDeleteTag(tag.id)}
+                    onClick={() => {
+                      if (tags.length <= 2) setEditingTags(false);
+                      onDeleteTag(tag.id);
+                    }}
                     className="inline-flex h-6 w-6 items-center justify-center rounded-lg u213-muted hover:text-rose-500"
                   >
                     <X className="h-3 w-3" />
@@ -1297,108 +1408,132 @@ export default function TrainTab({
 
   const examsContent = (
     <div className="space-y-3 u213-section">
-      <form
-        onSubmit={submitExam}
-        className="u213-row space-y-2.5 rounded-2xl border p-3"
-      >
-        <div className="flex items-center justify-between">
-          <p className="text-xs font-bold u213-ink">
-            {editingExamId ? "Sửa kết quả luyện đề" : "Ghi điểm luyện đề mới"}
-          </p>
-          {editingExamId && (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold u213-muted">
+          {examLogs.length
+            ? `${examLogs.length} bài luyện đề`
+            : "Theo dõi tiến bộ luyện đề"}
+        </p>
+        {!showExamForm && (
+          <button
+            type="button"
+            onClick={() => {
+              resetExamForm();
+              setShowExamForm(true);
+            }}
+            className="u213-add min-h-9 px-3 text-xs"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Ghi đề mới
+          </button>
+        )}
+      </div>
+
+      {showExamForm && (
+        <form
+          onSubmit={submitExam}
+          className="u213-row space-y-2.5 rounded-2xl border p-3"
+        >
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold u213-ink">
+              {editingExamId ? "Sửa kết quả luyện đề" : "Ghi điểm luyện đề mới"}
+            </p>
             <button
               type="button"
-              onClick={resetExamForm}
+              onClick={() => {
+                resetExamForm();
+                setShowExamForm(false);
+              }}
               className="text-xs font-semibold u213-muted underline"
             >
-              Hủy sửa
+              Hủy
             </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              type="text"
+              aria-label="Môn học luyện đề"
+              placeholder="Môn (VD: Toán, IELTS)"
+              value={examSubject}
+              onChange={(e) => {
+                setExamError("");
+                setExamSubject(e.target.value);
+              }}
+              className="u213-control rounded-xl px-2.5 py-1.5 text-xs"
+              required
+            />
+            <input
+              type="text"
+              aria-label="Tên đề thi"
+              placeholder="Tên đề / mã đề"
+              value={examTitle}
+              onChange={(e) => {
+                setExamError("");
+                setExamTitle(e.target.value);
+              }}
+              className="u213-control rounded-xl px-2.5 py-1.5 text-xs"
+              required
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              aria-label="Điểm đạt được"
+              placeholder="Điểm"
+              value={examScore}
+              onChange={(e) => {
+                setExamError("");
+                setExamScore(e.target.value);
+              }}
+              className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
+              required
+            />
+            <input
+              type="number"
+              min="0.01"
+              step="0.01"
+              aria-label="Thang điểm"
+              placeholder="Thang điểm"
+              value={examMaxScore}
+              onChange={(e) => {
+                setExamError("");
+                setExamMaxScore(e.target.value);
+              }}
+              className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
+              required
+            />
+            <input
+              type="date"
+              aria-label="Ngày làm đề"
+              value={examDateKey}
+              onChange={(e) => setExamDateKey(e.target.value)}
+              className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
+              required
+            />
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              aria-label="Lỗi sai cần tránh"
+              placeholder="Lỗi sai cần tránh..."
+              value={examMistakeNote}
+              onChange={(e) => setExamMistakeNote(e.target.value)}
+              className="u213-control min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-xs"
+            />
+            <button type="submit" className="u213-add min-h-8 px-3 text-xs">
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {editingExamId ? "Cập nhật" : "Lưu đề"}
+            </button>
+          </div>
+          {examError && (
+            <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">
+              {examError}
+            </p>
           )}
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <input
-            type="text"
-            aria-label="Môn học luyện đề"
-            placeholder="Môn (VD: Toán, IELTS)"
-            value={examSubject}
-            onChange={(e) => {
-              setExamError("");
-              setExamSubject(e.target.value);
-            }}
-            className="u213-control rounded-xl px-2.5 py-1.5 text-xs"
-            required
-          />
-          <input
-            type="text"
-            aria-label="Tên đề thi"
-            placeholder="Tên đề / mã đề"
-            value={examTitle}
-            onChange={(e) => {
-              setExamError("");
-              setExamTitle(e.target.value);
-            }}
-            className="u213-control rounded-xl px-2.5 py-1.5 text-xs"
-            required
-          />
-        </div>
-        <div className="grid grid-cols-3 gap-2">
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            aria-label="Điểm đạt được"
-            placeholder="Điểm"
-            value={examScore}
-            onChange={(e) => {
-              setExamError("");
-              setExamScore(e.target.value);
-            }}
-            className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
-            required
-          />
-          <input
-            type="number"
-            min="0.01"
-            step="0.01"
-            aria-label="Thang điểm"
-            placeholder="Thang điểm"
-            value={examMaxScore}
-            onChange={(e) => {
-              setExamError("");
-              setExamMaxScore(e.target.value);
-            }}
-            className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
-            required
-          />
-          <input
-            type="date"
-            aria-label="Ngày làm đề"
-            value={examDateKey}
-            onChange={(e) => setExamDateKey(e.target.value)}
-            className="u213-control rounded-xl px-2 py-1.5 font-mono text-xs"
-            required
-          />
-        </div>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            aria-label="Lỗi sai cần tránh"
-            placeholder="Lỗi sai cần tránh..."
-            value={examMistakeNote}
-            onChange={(e) => setExamMistakeNote(e.target.value)}
-            className="u213-control min-w-0 flex-1 rounded-xl px-2.5 py-1.5 text-xs"
-          />
-          <button type="submit" className="u213-add min-h-8 px-3 text-xs">
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            {editingExamId ? "Cập nhật" : "Lưu đề"}
-          </button>
-        </div>
-        {examError && (
-          <p role="alert" className="text-xs text-rose-600 dark:text-rose-300">
-            {examError}
-          </p>
-        )}
-      </form>
+        </form>
+      )}
 
       {examSubjects.length > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -1460,6 +1595,8 @@ export default function TrainTab({
                         setExamMaxScore(String(item.maxScore));
                         setExamDateKey(item.dateKey);
                         setExamMistakeNote(item.mistakeNote || "");
+                        setExamError("");
+                        setShowExamForm(true);
                       }}
                       className="u213-control inline-flex h-7 w-7 items-center justify-center rounded-lg"
                     >
@@ -1468,7 +1605,13 @@ export default function TrainTab({
                     <button
                       type="button"
                       aria-label={`Xóa ${item.title}`}
-                      onClick={() => onDeleteExamLog?.(item.id)}
+                      onClick={() => {
+                        if (editingExamId === item.id) {
+                          resetExamForm();
+                          setShowExamForm(false);
+                        }
+                        onDeleteExamLog?.(item.id);
+                      }}
                       className="u213-control u213-delete inline-flex h-7 w-7 items-center justify-center rounded-lg"
                     >
                       <Trash2 className="h-3 w-3" />
@@ -1582,32 +1725,39 @@ export default function TrainTab({
             </div>
           </div>
 
-          <div className="u213-row space-y-2 rounded-2xl border p-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="text-xs font-bold u213-ink">Chi tiêu tuần</span>
-              <span className="font-mono text-xs font-semibold u213-muted">
-                {formatMoney(weeklySummary.weeklyExpense)} /{" "}
-                {formatMoney(weeklySummary.weeklyBudget)}
-              </span>
+          {vaultLocked ? (
+            <p className="u213-row flex items-center gap-2 rounded-2xl border px-3 py-2.5 text-xs font-medium u213-muted">
+              <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Số liệu chi tiêu đang khóa PIN · Mở khóa tại Ví &amp; Kho để xem.</span>
+            </p>
+          ) : (
+            <div className="u213-row space-y-2 rounded-2xl border p-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-bold u213-ink">Chi tiêu tuần</span>
+                <span className="font-mono text-xs font-semibold u213-muted">
+                  {formatMoney(weeklySummary.weeklyExpense)} /{" "}
+                  {formatMoney(weeklySummary.weeklyBudget)}
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    weeklySummary.weeklyExpense > weeklySummary.weeklyBudget
+                      ? "bg-rose-500"
+                      : budgetRatio >= 80
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                  }`}
+                  style={{ width: `${budgetRatio}%` }}
+                />
+              </div>
+              {weeklySummary.weeklyIncome > 0 && (
+                <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                  Thu nhập tuần: +{formatMoney(weeklySummary.weeklyIncome)}
+                </p>
+              )}
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  weeklySummary.weeklyExpense > weeklySummary.weeklyBudget
-                    ? "bg-rose-500"
-                    : budgetRatio >= 80
-                      ? "bg-amber-500"
-                      : "bg-emerald-500"
-                }`}
-                style={{ width: `${budgetRatio}%` }}
-              />
-            </div>
-            {weeklySummary.weeklyIncome > 0 && (
-              <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                Thu nhập tuần: +{formatMoney(weeklySummary.weeklyIncome)}
-              </p>
-            )}
-          </div>
+          )}
 
           {weeklySummary.highlights?.length > 0 && (
             <div className="u213-row space-y-1.5 rounded-2xl border p-3">
@@ -1701,36 +1851,43 @@ export default function TrainTab({
             </div>
           </div>
 
-          <div className="u213-row space-y-1.5 rounded-2xl border p-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="text-xs font-bold u213-ink">Chi tiêu tháng</span>
-              <span className="font-mono text-sm font-extrabold u213-ink">
-                {formatMoney(monthlySummary.monthlyExpense)}
-              </span>
+          {vaultLocked ? (
+            <p className="u213-row flex items-center gap-2 rounded-2xl border px-3 py-2.5 text-xs font-medium u213-muted">
+              <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Số liệu chi tiêu đang khóa PIN · Mở khóa tại Ví &amp; Kho để xem.</span>
+            </p>
+          ) : (
+            <div className="u213-row space-y-1.5 rounded-2xl border p-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-bold u213-ink">Chi tiêu tháng</span>
+                <span className="font-mono text-sm font-extrabold u213-ink">
+                  {formatMoney(monthlySummary.monthlyExpense)}
+                </span>
+              </div>
+              {expenseDelta !== null ? (
+                <p
+                  className={`text-xs font-semibold ${
+                    expenseDelta > 0
+                      ? "text-rose-600 dark:text-rose-300"
+                      : expenseDelta < 0
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "u213-muted"
+                  }`}
+                >
+                  {expenseDelta > 0 ? `+${expenseDelta}` : expenseDelta}% so với tháng trước
+                </p>
+              ) : (
+                <p className="text-xs u213-muted">
+                  Chưa có chi tiêu tháng trước để so sánh
+                </p>
+              )}
+              {monthlySummary.monthlyIncome > 0 && (
+                <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                  Thu nhập tháng: +{formatMoney(monthlySummary.monthlyIncome)}
+                </p>
+              )}
             </div>
-            {expenseDelta !== null ? (
-              <p
-                className={`text-xs font-semibold ${
-                  expenseDelta > 0
-                    ? "text-rose-600 dark:text-rose-300"
-                    : expenseDelta < 0
-                      ? "text-emerald-700 dark:text-emerald-300"
-                      : "u213-muted"
-                }`}
-              >
-                {expenseDelta > 0 ? `+${expenseDelta}` : expenseDelta}% so với tháng trước
-              </p>
-            ) : (
-              <p className="text-xs u213-muted">
-                Chưa có chi tiêu tháng trước để so sánh
-              </p>
-            )}
-            {monthlySummary.monthlyIncome > 0 && (
-              <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                Thu nhập tháng: +{formatMoney(monthlySummary.monthlyIncome)}
-              </p>
-            )}
-          </div>
+          )}
         </>
       )}
     </div>
@@ -1739,6 +1896,8 @@ export default function TrainTab({
   return (
     <div className="px-4 pb-6 pt-4">
       <ScheduleFeatureTabs
+        key={subTabTarget?.request}
+        initialTabKey={subTabTarget?.key}
         tabListLabel="Chế độ rèn luyện"
         heading={<h1 className="u213-title">Rèn luyện &amp; Tập trung</h1>}
         tabs={[
@@ -1794,7 +1953,7 @@ export default function TrainTab({
                 type="button"
                 onClick={() => {
                   setIsEarlyModalOpen(false);
-                  void onCancelTimer();
+                  requestCancelTimer();
                 }}
                 className="inline-flex min-h-10 items-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white hover:bg-rose-500"
               >
@@ -1803,6 +1962,13 @@ export default function TrainTab({
             </div>
           </div>
         </Modal>
+      )}
+
+      {isAbortModalOpen && !isIdle && (
+        <StrictAbortModal
+          onConfirm={(reason) => onCancelTimer?.(reason)}
+          onClose={() => setIsAbortModalOpen(false)}
+        />
       )}
     </div>
   );

@@ -1,16 +1,25 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import {
+  Suspense,
+  lazy,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { StorageErrorContext } from "./components/storageErrorContext.js";
 import BottomNav from "./components/BottomNav.jsx";
 import FocusDynamicIsland from "./components/FocusDynamicIsland.jsx";
 import GlobalSearchModal from "./components/GlobalSearchModal.jsx";
 import HomeTab from "./components/HomeTab.jsx";
 import NotificationModal from "./components/NotificationModal.jsx";
-import ScheduleTab from "./components/ScheduleTab.jsx";
 import SettingsModal from "./components/SettingsModal.jsx";
 import ToastNotification from "./components/ToastNotification.jsx";
-import TrainTab from "./components/TrainTab.jsx";
-import VaultTab from "./components/VaultTab.jsx";
 import { useLifeOSStore } from "./hooks/useLifeOSStore.js";
+
+const ScheduleTab = lazy(() => import("./components/ScheduleTab.jsx"));
+const TrainTab = lazy(() => import("./components/TrainTab.jsx"));
+const VaultTab = lazy(() => import("./components/VaultTab.jsx"));
+const HistoryTab = lazy(() => import("./components/HistoryTab.jsx"));
 import {
   collectDueReminders,
   getNotificationPermission,
@@ -45,6 +54,8 @@ export default function App() {
   const [swUpdate, setSwUpdate] = useState(null);
   const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark);
   const { vaultPinHash } = store.state.settings;
+  const vaultLocked =
+    Boolean(vaultPinHash) && !isVaultUnlocked(vaultPinHash, unlockedPinHash);
 
   useEffect(() => {
     if (unlockedPinHash !== null && unlockedPinHash !== vaultPinHash) {
@@ -179,6 +190,7 @@ export default function App() {
           <FocusDynamicIsland
             timer={store.timer}
             tags={store.state.tags}
+            strictMode={store.state.settings.strictMode ?? true}
             todayFocusMinutes={store.todayLog.focusMinutes || 0}
             todaySessionsCount={store.todayLog.focusSessions?.length || 0}
             sleepingSince={store.state.profile.sleepingSince}
@@ -232,6 +244,8 @@ export default function App() {
           >
           {activeTab === "home" && (
             <HomeTab
+              state={store.state}
+              strictMode={store.state.settings.strictMode ?? true}
               profile={store.state.profile}
               todayKey={store.todayKey}
               todayLog={store.todayLog}
@@ -280,94 +294,118 @@ export default function App() {
               onMarkChoreDone={store.markChoreDone}
               onTogglePlan={store.toggleSchedulePlan}
               onSavePlan={store.saveSchedulePlan}
+              onLockCommitments={store.lockDailyCommitments}
+              onUpdateCommitmentStatus={store.updateCommitmentStatus}
+              onResolveYesterdayItem={store.resolveYesterdayItem}
               onOpenSchedule={() => navigate("schedule")}
+              onOpenTimetable={() => navigate("schedule", "timetable")}
               onOpenTrain={() => navigate("train")}
               onStartSleep={store.startSleep}
               onEndSleep={store.endSleep}
               onAddTransaction={store.addTransaction}
               timetable={store.state.timetable}
               onCheckIn={store.checkInToday}
-              onSaveLesson={store.saveTimetableLesson}
-              onDeleteLesson={store.deleteTimetableLesson}
               onOpenSettings={() => setIsSettingsOpen(true)}
             />
           )}
-          {activeTab === "schedule" && (
-            <ScheduleTab
-              subTabTarget={subTabTarget}
-              todayKey={store.todayKey}
-              plans={store.state.schedulePlans}
-              deadlines={store.state.deadlines}
-              timetable={store.state.timetable}
-              dailyLogs={store.state.dailyLogs}
-              reminderLeadMinutes={store.state.settings.reminderLeadMinutes ?? 15}
-              onSavePlan={store.saveSchedulePlan}
-              onTogglePlan={store.toggleSchedulePlan}
-              onDeletePlan={store.deleteSchedulePlan}
-              onSaveDeadline={store.saveDeadline}
-              onToggleDeadline={store.toggleDeadline}
-              onToggleDeadlineSubtask={store.toggleDeadlineSubtask}
-              onDeleteDeadline={store.deleteDeadline}
-              onCreateSpacedReview={store.createSpacedReviewPlans}
-            />
-          )}
-          {activeTab === "train" && (
-            <TrainTab
-              state={store.state}
-              timer={store.timer}
-              todayKey={store.todayKey}
-              todayLog={store.todayLog}
-              onStartTimer={store.startTimer}
-              onPauseTimer={store.pauseTimer}
-              onCancelTimer={store.cancelTimer}
-              onCompleteTimerEarly={store.completeTimerEarly}
-              onSetTimerConfig={store.setTimerConfig}
-              onExtendTimer={store.extendTimer}
-              onSetTimerTag={store.setTimerTag}
-              onSetTimerMode={store.setTimerMode}
-              onSetTimerDeadline={store.setTimerDeadline}
-              onAddTag={store.addTag}
-              onDeleteTag={store.deleteTag}
-              onStartSleep={store.startSleep}
-              onEndSleep={store.endSleep}
-              onAddWorkout={store.addWorkout}
-              onSaveWorkout={store.saveWorkout}
-              onDeleteWorkout={store.deleteWorkout}
-              onSaveExamLog={store.saveExamLog}
-              onDeleteExamLog={store.deleteExamLog}
-            />
-          )}
-          {activeTab === "vault" && (
-            <VaultTab
-              subTabTarget={subTabTarget}
-              state={store.state}
-              vaultPinHash={vaultPinHash}
-              vaultUnlocked={isVaultUnlocked(vaultPinHash, unlockedPinHash)}
-              onUnlockVault={() => setUnlockedPinHash(vaultPinHash)}
-              onLockVault={() => setUnlockedPinHash(null)}
-              onAddTransaction={store.addTransaction}
-              onSaveTransaction={store.saveTransaction}
-              onDeleteTransaction={store.deleteTransaction}
-              onSaveDebt={store.saveDebt}
-              onToggleDebtSettled={store.toggleDebtSettled}
-              onDeleteDebt={store.deleteDebt}
-              onSaveSavingsGoal={store.saveSavingsGoal}
-              onAdjustSavingsGoal={store.adjustSavingsGoal}
-              onDeleteSavingsGoal={store.deleteSavingsGoal}
-              onSaveChore={store.saveChore}
-              onMarkChoreDone={store.markChoreDone}
-              onDeleteChore={store.deleteChore}
-              onSaveBirthday={store.saveBirthday}
-              onDeleteBirthday={store.deleteBirthday}
-              onSaveVaultNote={store.saveVaultNote}
-              onDeleteVaultNote={store.deleteVaultNote}
-              onCreateSpacedReview={store.createSpacedReviewPlans}
-              onSavePrepList={store.savePrepList}
-              onTogglePrepListItem={store.togglePrepListItem}
-              onResetPrepList={store.resetPrepList}
-              onDeletePrepList={store.deletePrepList}
-              onUpdateSettings={store.updateSettings}
-            />
+          {activeTab !== "home" && (
+            <Suspense
+              key={activeTab}
+              fallback={
+                <div className="p-6 text-center text-xs text-zinc-500">
+                  Đang tải…
+                </div>
+              }
+            >
+              {activeTab === "schedule" && (
+                <ScheduleTab
+                  subTabTarget={subTabTarget}
+                  todayKey={store.todayKey}
+                  plans={store.state.schedulePlans}
+                  deadlines={store.state.deadlines}
+                  timetable={store.state.timetable}
+                  dailyLogs={store.state.dailyLogs}
+                  reminderLeadMinutes={store.state.settings.reminderLeadMinutes ?? 15}
+                  onSavePlan={store.saveSchedulePlan}
+                  onTogglePlan={store.toggleSchedulePlan}
+                  onDeletePlan={store.deleteSchedulePlan}
+                  onSaveDeadline={store.saveDeadline}
+                  onToggleDeadline={store.toggleDeadline}
+                  onToggleDeadlineSubtask={store.toggleDeadlineSubtask}
+                  onDeleteDeadline={store.deleteDeadline}
+                  onCreateSpacedReview={store.createSpacedReviewPlans}
+                />
+              )}
+              {activeTab === "train" && (
+                <TrainTab
+                  subTabTarget={subTabTarget}
+                  state={store.state}
+                  strictMode={store.state.settings.strictMode ?? true}
+                  vaultLocked={vaultLocked}
+                  timer={store.timer}
+                  todayKey={store.todayKey}
+                  todayLog={store.todayLog}
+                  onStartTimer={store.startTimer}
+                  onPauseTimer={store.pauseTimer}
+                  onCancelTimer={store.cancelTimer}
+                  onCompleteTimerEarly={store.completeTimerEarly}
+                  onSetTimerConfig={store.setTimerConfig}
+                  onExtendTimer={store.extendTimer}
+                  onSetTimerTag={store.setTimerTag}
+                  onSetTimerMode={store.setTimerMode}
+                  onSetTimerDeadline={store.setTimerDeadline}
+                  onAddTag={store.addTag}
+                  onDeleteTag={store.deleteTag}
+                  onStartSleep={store.startSleep}
+                  onEndSleep={store.endSleep}
+                  onAddWorkout={store.addWorkout}
+                  onSaveWorkout={store.saveWorkout}
+                  onDeleteWorkout={store.deleteWorkout}
+                  onSaveExamLog={store.saveExamLog}
+                  onDeleteExamLog={store.deleteExamLog}
+                />
+              )}
+              {activeTab === "vault" && (
+                <VaultTab
+                  subTabTarget={subTabTarget}
+                  state={store.state}
+                  vaultPinHash={vaultPinHash}
+                  vaultUnlocked={isVaultUnlocked(vaultPinHash, unlockedPinHash)}
+                  onUnlockVault={() => setUnlockedPinHash(vaultPinHash)}
+                  onLockVault={() => setUnlockedPinHash(null)}
+                  onAddTransaction={store.addTransaction}
+                  onSaveTransaction={store.saveTransaction}
+                  onDeleteTransaction={store.deleteTransaction}
+                  onSaveDebt={store.saveDebt}
+                  onToggleDebtSettled={store.toggleDebtSettled}
+                  onDeleteDebt={store.deleteDebt}
+                  onSaveSavingsGoal={store.saveSavingsGoal}
+                  onAdjustSavingsGoal={store.adjustSavingsGoal}
+                  onDeleteSavingsGoal={store.deleteSavingsGoal}
+                  onSaveChore={store.saveChore}
+                  onMarkChoreDone={store.markChoreDone}
+                  onDeleteChore={store.deleteChore}
+                  onSaveBirthday={store.saveBirthday}
+                  onDeleteBirthday={store.deleteBirthday}
+                  onSaveVaultNote={store.saveVaultNote}
+                  onDeleteVaultNote={store.deleteVaultNote}
+                  onCreateSpacedReview={store.createSpacedReviewPlans}
+                  onSavePrepList={store.savePrepList}
+                  onTogglePrepListItem={store.togglePrepListItem}
+                  onResetPrepList={store.resetPrepList}
+                  onDeletePrepList={store.deletePrepList}
+                  onUpdateSettings={store.updateSettings}
+                />
+              )}
+              {activeTab === "history" && (
+                <HistoryTab
+                  state={store.state}
+                  todayKey={store.todayKey}
+                  vaultLocked={vaultLocked}
+                  onNavigate={navigate}
+                />
+              )}
+            </Suspense>
           )}
           </main>
         </div>
@@ -380,6 +418,7 @@ export default function App() {
         <GlobalSearchModal
           isOpen={isSearchOpen}
           state={store.state}
+          vaultLocked={vaultLocked}
           onNavigate={navigate}
           onClose={() => setIsSearchOpen(false)}
         />

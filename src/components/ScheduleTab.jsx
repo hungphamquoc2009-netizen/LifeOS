@@ -10,6 +10,7 @@ import {
   Download,
   FileText,
   Flag,
+  Lock,
   MapPin,
   Pencil,
   Plus,
@@ -29,7 +30,14 @@ import {
   isPlanCompletedOn,
   occursOnDate,
 } from "../utils/scheduleUtils.js";
-import { TIMETABLE_DAYS } from "../utils/seedData.js";
+import {
+  FIXED_AFTERNOON_SLOTS,
+  FIXED_MORNING_SLOTS,
+  FIXED_TIMETABLE_CLASS,
+  FIXED_TIMETABLE_ROOMS,
+  FIXED_TIMETABLE_WEEK,
+  TIMETABLE_DAYS,
+} from "../utils/timetable12A10.js";
 import Modal from "./Modal.jsx";
 import NeonCheckbox from "./NeonCheckbox.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
@@ -47,9 +55,9 @@ const shortDateFormat = new Intl.DateTimeFormat("vi-VN", {
 });
 
 const CATEGORIES = {
+  personal: { label: "Cá nhân" },
   study: { label: "Học tập" },
   work: { label: "Công việc" },
-  personal: { label: "Cá nhân" },
   health: { label: "Sức khỏe" },
   other: { label: "Khác" },
 };
@@ -124,11 +132,24 @@ function formatRelativeDay(dateKey, todayKey) {
 
 function findNextOccurrenceDate(plan, todayKey) {
   if (plan.repeat === "none") return plan.date >= todayKey ? plan.date : null;
+  if (plan.date > todayKey) return plan.date;
   for (let offset = 0; offset <= 62; offset++) {
     const candidate = addDaysToKey(todayKey, offset);
     if (occursOnDate(plan, candidate)) return candidate;
   }
   return null;
+}
+
+const DEADLINE_PRIORITY_ORDER = ["low", "medium", "high"];
+
+function disclosureChipClass(active, filled) {
+  return `inline-flex min-h-8 items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+    active
+      ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
+      : filled
+        ? "border-violet-500/60 bg-violet-500/10 text-violet-700 dark:border-violet-400/60 dark:text-violet-300"
+        : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+  }`;
 }
 
 function findTimetableConflicts(timetable, dateKey, startTime, endTime) {
@@ -149,6 +170,7 @@ function findTimetableConflicts(timetable, dateKey, startTime, endTime) {
 function PlanModal({
   initialPlan,
   defaultDate,
+  todayKey = defaultDate,
   timetable,
   onSave,
   onClose,
@@ -168,6 +190,15 @@ function PlanModal({
           note: "",
         },
   );
+  const [showTime, setShowTime] = useState(() =>
+    Boolean(isEditing && (initialPlan?.startTime || initialPlan?.endTime)),
+  );
+  const [showRepeat, setShowRepeat] = useState(() =>
+    Boolean(isEditing && initialPlan?.repeat && initialPlan.repeat !== "none"),
+  );
+  const [showDetails, setShowDetails] = useState(() =>
+    Boolean(isEditing && (initialPlan?.location || initialPlan?.note)),
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const conflicts = useMemo(
@@ -181,6 +212,24 @@ function PlanModal({
     [timetable, draft.date, draft.startTime, draft.endTime],
   );
 
+  const tomorrowKey = addDaysToKey(todayKey, 1);
+  const isTodaySelected = draft.date === todayKey;
+  const isTomorrowSelected = draft.date === tomorrowKey;
+  const hasTime = Boolean(draft.startTime || draft.endTime);
+  const hasRepeat = Boolean(draft.repeat && draft.repeat !== "none");
+  const hasDetails = Boolean(draft.location.trim() || draft.note.trim());
+
+  const timeChipLabel = draft.startTime
+    ? draft.endTime
+      ? `${draft.startTime}–${draft.endTime}`
+      : draft.startTime
+    : draft.endTime
+      ? `–${draft.endTime}`
+      : "+ Giờ";
+  const repeatChipLabel = hasRepeat
+    ? REPEAT_OPTIONS[draft.repeat]
+    : "+ Lặp lại";
+
   const change = ({ target }) => {
     setError("");
     setDraft((prev) => ({ ...prev, [target.name]: target.value }));
@@ -193,10 +242,12 @@ function PlanModal({
       return;
     }
     if (draft.endTime && !draft.startTime) {
+      setShowTime(true);
       setError("Chọn giờ bắt đầu trước khi chọn giờ kết thúc.");
       return;
     }
     if (draft.startTime && draft.endTime && draft.startTime >= draft.endTime) {
+      setShowTime(true);
       setError("Giờ kết thúc phải sau giờ bắt đầu.");
       return;
     }
@@ -206,6 +257,30 @@ function PlanModal({
     setPending(false);
     if (saved) onClose();
   };
+
+  const conflictBanner = conflicts.length > 0 && (
+    <p
+      role="status"
+      className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+    >
+      <AlertTriangle
+        className="mt-0.5 h-3.5 w-3.5 shrink-0"
+        aria-hidden="true"
+      />
+      <span>
+        Trùng giờ tiết học cố định:{" "}
+        <strong>
+          {conflicts
+            .map(
+              (lesson) =>
+                `${lesson.subject} (${lesson.startTime}–${lesson.endTime})`,
+            )
+            .join(", ")}
+        </strong>
+        . Bạn vẫn có thể lưu nếu muốn.
+      </span>
+    </p>
+  );
 
   return (
     <Modal
@@ -232,130 +307,235 @@ function PlanModal({
             <label className="block text-sm text-zinc-700 dark:text-zinc-300">
               Tiêu đề
               <input
+                autoFocus
                 className={inputStyle}
                 name="title"
-                placeholder="Ví dụ: Họp nhóm, Ôn thi, Khám sức khỏe..."
+                placeholder="Tên kế hoạch..."
                 value={draft.title}
                 onChange={change}
                 required
               />
             </label>
 
-            <div className="grid grid-cols-2 gap-2">
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
+            <div className="space-y-1.5">
+              <span className="block text-sm text-zinc-700 dark:text-zinc-300">
                 Ngày
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={isTodaySelected}
+                  onClick={() => {
+                    setError("");
+                    setDraft((prev) => ({ ...prev, date: todayKey }));
+                  }}
+                  className={`min-h-9 shrink-0 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    isTodaySelected
+                      ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
+                      : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                  }`}
+                >
+                  Hôm nay
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isTomorrowSelected}
+                  onClick={() => {
+                    setError("");
+                    setDraft((prev) => ({ ...prev, date: tomorrowKey }));
+                  }}
+                  className={`min-h-9 shrink-0 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    isTomorrowSelected
+                      ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
+                      : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                  }`}
+                >
+                  Ngày mai
+                </button>
                 <input
-                  className={`${inputStyle} font-mono`}
+                  aria-label="Ngày"
+                  className="min-h-9 min-w-[132px] flex-1 rounded-xl border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 font-mono text-xs text-zinc-900 focus:border-violet-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus:border-violet-400"
                   type="date"
                   name="date"
                   value={draft.date}
                   onChange={change}
                   required
                 />
-              </label>
+              </div>
+            </div>
 
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
+            <div className="space-y-1.5">
+              <span
+                id="plan-category-label"
+                className="block text-sm text-zinc-700 dark:text-zinc-300"
+              >
                 Phân loại
-                <select
-                  className={inputStyle}
-                  name="category"
-                  value={draft.category}
-                  onChange={change}
-                >
-                  {Object.entries(CATEGORIES).map(([key, meta]) => (
-                    <option key={key} value={key}>
+              </span>
+              <div
+                role="group"
+                aria-labelledby="plan-category-label"
+                className="flex flex-wrap gap-1.5"
+              >
+                {Object.entries(CATEGORIES).map(([key, meta]) => {
+                  const active = draft.category === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setError("");
+                        setDraft((prev) => ({ ...prev, category: key }));
+                      }}
+                      className={`min-h-8 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
+                          : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                      }`}
+                    >
                       {meta.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
-              Lặp lại
-              <select
-                className={inputStyle}
-                name="repeat"
-                value={draft.repeat}
-                onChange={change}
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <button
+                type="button"
+                aria-expanded={showTime}
+                onClick={() => setShowTime((prev) => !prev)}
+                className={disclosureChipClass(showTime, hasTime)}
               >
-                {Object.entries(REPEAT_OPTIONS).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="grid grid-cols-2 gap-2">
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
-                Bắt đầu (tùy chọn)
-                <input
-                  className={`${inputStyle} font-mono`}
-                  type="time"
-                  name="startTime"
-                  value={draft.startTime}
-                  onChange={change}
-                />
-              </label>
-
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
-                Kết thúc (tùy chọn)
-                <input
-                  className={`${inputStyle} font-mono`}
-                  type="time"
-                  name="endTime"
-                  value={draft.endTime}
-                  onChange={change}
-                />
-              </label>
-            </div>
-
-            {conflicts.length > 0 && (
-              <p
-                role="status"
-                className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
-              >
-                <AlertTriangle
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  Trùng giờ tiết học cố định:{" "}
-                  <strong>
-                    {conflicts
-                      .map(
-                        (lesson) =>
-                          `${lesson.subject} (${lesson.startTime}–${lesson.endTime})`,
-                      )
-                      .join(", ")}
-                  </strong>
-                  . Bạn vẫn có thể lưu nếu muốn.
+                {hasTime && <Clock className="h-3 w-3" aria-hidden="true" />}
+                <span className={hasTime ? "font-mono" : ""}>
+                  {timeChipLabel}
                 </span>
-              </p>
+              </button>
+              <button
+                type="button"
+                aria-expanded={showRepeat}
+                onClick={() => setShowRepeat((prev) => !prev)}
+                className={disclosureChipClass(showRepeat, hasRepeat)}
+              >
+                {hasRepeat && <Repeat className="h-3 w-3" aria-hidden="true" />}
+                <span>{repeatChipLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-expanded={showDetails}
+                onClick={() => setShowDetails((prev) => !prev)}
+                className={disclosureChipClass(showDetails, hasDetails)}
+              >
+                <span>+ Địa điểm &amp; Ghi chú</span>
+              </button>
+            </div>
+
+            {showTime && (
+              <div className="space-y-2 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                    Khung giờ
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setDraft((prev) => ({
+                        ...prev,
+                        startTime: "",
+                        endTime: "",
+                      }));
+                    }}
+                    className="text-xs font-semibold text-rose-600 hover:underline dark:text-rose-300"
+                  >
+                    Xóa giờ
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="min-w-0 text-xs text-zinc-700 dark:text-zinc-300">
+                    Bắt đầu
+                    <input
+                      className={`${inputStyle} font-mono`}
+                      type="time"
+                      name="startTime"
+                      value={draft.startTime}
+                      onChange={change}
+                    />
+                  </label>
+
+                  <label className="min-w-0 text-xs text-zinc-700 dark:text-zinc-300">
+                    Kết thúc
+                    <input
+                      className={`${inputStyle} font-mono`}
+                      type="time"
+                      name="endTime"
+                      value={draft.endTime}
+                      onChange={change}
+                    />
+                  </label>
+                </div>
+                {conflictBanner}
+              </div>
             )}
 
-            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
-              Địa điểm (tùy chọn)
-              <input
-                className={inputStyle}
-                name="location"
-                placeholder="Ví dụ: Phòng B204 hoặc Google Meet"
-                value={draft.location}
-                onChange={change}
-              />
-            </label>
+            {!showTime && conflictBanner}
 
-            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
-              Ghi chú (tùy chọn)
-              <input
-                className={inputStyle}
-                name="note"
-                placeholder="Chuẩn bị tài liệu..."
-                value={draft.note}
-                onChange={change}
-              />
-            </label>
+            {showRepeat && (
+              <div
+                role="group"
+                aria-label="Lặp lại"
+                className="flex flex-wrap gap-1.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60"
+              >
+                {Object.entries(REPEAT_OPTIONS).map(([key, label]) => {
+                  const active = draft.repeat === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setError("");
+                        setDraft((prev) => ({ ...prev, repeat: key }));
+                      }}
+                      className={`min-h-8 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
+                          : "border-zinc-300 bg-white text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {showDetails && (
+              <div className="space-y-2.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                <label className="block text-xs text-zinc-700 dark:text-zinc-300">
+                  Địa điểm (tùy chọn)
+                  <input
+                    className={inputStyle}
+                    name="location"
+                    placeholder="Ví dụ: Phòng B204 hoặc Google Meet"
+                    value={draft.location}
+                    onChange={change}
+                  />
+                </label>
+
+                <label className="block text-xs text-zinc-700 dark:text-zinc-300">
+                  Ghi chú (tùy chọn)
+                  <input
+                    className={inputStyle}
+                    name="note"
+                    placeholder="Chuẩn bị tài liệu..."
+                    value={draft.note}
+                    onChange={change}
+                  />
+                </label>
+              </div>
+            )}
 
             {error && (
               <p
@@ -410,8 +590,26 @@ function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
       done: Boolean(step.done),
     })),
   );
+  const [showDetails, setShowDetails] = useState(() =>
+    Boolean(isEditing && (initialDeadline?.subject || initialDeadline?.note)),
+  );
+  const [showSubtasks, setShowSubtasks] = useState(() =>
+    Boolean(isEditing && (initialDeadline?.subtasks?.length || 0) > 0),
+  );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+
+  const hasDetails = Boolean(
+    (draft.subject || "").trim() || (draft.note || "").trim(),
+  );
+  const filledSubtasksCount = subtasks.filter(
+    (step) => step.text.trim().length > 0,
+  ).length;
+  const hasSubtasks = filledSubtasksCount > 0 || subtasks.length > 0;
+  const subtasksChipLabel =
+    filledSubtasksCount > 0
+      ? `Các bước con (${filledSubtasksCount})`
+      : "+ Các bước con";
 
   const change = ({ target }) => {
     setError("");
@@ -470,6 +668,7 @@ function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
             <label className="block text-sm text-zinc-700 dark:text-zinc-300">
               Tiêu đề
               <input
+                autoFocus
                 className={inputStyle}
                 name="title"
                 placeholder="Ví dụ: Nộp báo cáo, Thi cuối kỳ..."
@@ -479,114 +678,165 @@ function DeadlineModal({ initialDeadline, defaultDate, onSave, onClose }) {
               />
             </label>
 
-            <div className="grid grid-cols-2 gap-2">
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
-                Hạn nộp
-                <input
-                  className={`${inputStyle} font-mono`}
-                  type="date"
-                  name="dueDate"
-                  value={draft.dueDate}
-                  onChange={change}
-                  required
-                />
-              </label>
+            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
+              Hạn nộp
+              <input
+                className={`${inputStyle} font-mono`}
+                type="date"
+                name="dueDate"
+                value={draft.dueDate}
+                onChange={change}
+                required
+              />
+            </label>
 
-              <label className="min-w-0 text-sm text-zinc-700 dark:text-zinc-300">
+            <div className="space-y-1.5">
+              <span
+                id="deadline-priority-label"
+                className="block text-sm text-zinc-700 dark:text-zinc-300"
+              >
                 Độ ưu tiên
-                <select
-                  className={inputStyle}
-                  name="priority"
-                  value={draft.priority}
-                  onChange={change}
-                >
-                  {Object.entries(DEADLINE_PRIORITIES).map(([key, meta]) => (
-                    <option key={key} value={key}>
-                      {meta.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              </span>
+              <div
+                role="group"
+                aria-labelledby="deadline-priority-label"
+                className="flex flex-wrap gap-1.5"
+              >
+                {DEADLINE_PRIORITY_ORDER.map((key) => {
+                  const active = draft.priority === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setError("");
+                        setDraft((prev) => ({ ...prev, priority: key }));
+                      }}
+                      className={`min-h-8 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                        active
+                          ? "border-violet-600 bg-violet-600 text-white dark:border-violet-400 dark:bg-violet-500"
+                          : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+                      }`}
+                    >
+                      {DEADLINE_PRIORITIES[key].label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
-              Môn / Nhóm (tùy chọn)
-              <input
-                className={inputStyle}
-                name="subject"
-                placeholder="Toán, Dự án..."
-                value={draft.subject}
-                onChange={change}
-              />
-            </label>
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              <button
+                type="button"
+                aria-expanded={showDetails}
+                onClick={() => setShowDetails((prev) => !prev)}
+                className={disclosureChipClass(showDetails, hasDetails)}
+              >
+                <span>+ Môn &amp; Ghi chú</span>
+              </button>
+              <button
+                type="button"
+                aria-expanded={showSubtasks}
+                onClick={() => setShowSubtasks((prev) => !prev)}
+                className={disclosureChipClass(showSubtasks, hasSubtasks)}
+              >
+                <span>{subtasksChipLabel}</span>
+              </button>
+            </div>
 
-            <label className="block text-sm text-zinc-700 dark:text-zinc-300">
-              Ghi chú (tùy chọn)
-              <input
-                className={inputStyle}
-                name="note"
-                placeholder="Yêu cầu chi tiết..."
-                value={draft.note}
-                onChange={change}
-              />
-            </label>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
-                  Các bước con (tùy chọn)
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setSubtasks((prev) => [
-                      ...prev,
-                      {
-                        _key: `new-${++nextStepKey.current}`,
-                        text: "",
-                        done: false,
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-2 py-1 text-xs font-semibold text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:text-zinc-200"
-                >
-                  <Plus className="h-3 w-3" aria-hidden="true" />
-                  Thêm bước
-                </button>
-              </div>
-              {subtasks.map((step, idx) => (
-                <div key={step._key} className="flex items-center gap-1.5">
+            {showDetails && (
+              <div className="space-y-2.5 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                <label className="block text-xs text-zinc-700 dark:text-zinc-300">
+                  Môn / Nhóm (tùy chọn)
                   <input
-                    type="text"
-                    aria-label={`Bước ${idx + 1}`}
-                    placeholder={`Bước ${idx + 1} (VD: Đọc tài liệu)`}
-                    value={step.text}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setError("");
-                      setSubtasks((prev) =>
-                        prev.map((row) =>
-                          row._key === step._key ? { ...row, text: val } : row,
-                        ),
-                      );
-                    }}
-                    className="w-full min-w-0 flex-1 rounded-xl border border-zinc-300 bg-zinc-50 px-3 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                    className={inputStyle}
+                    name="subject"
+                    placeholder="Toán, Dự án..."
+                    value={draft.subject || ""}
+                    onChange={change}
                   />
+                </label>
+
+                <label className="block text-xs text-zinc-700 dark:text-zinc-300">
+                  Ghi chú (tùy chọn)
+                  <input
+                    className={inputStyle}
+                    name="note"
+                    placeholder="Yêu cầu chi tiết..."
+                    value={draft.note || ""}
+                    onChange={change}
+                  />
+                </label>
+              </div>
+            )}
+
+            {showSubtasks && (
+              <div className="space-y-2 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
+                    Các bước con (tùy chọn)
+                  </span>
                   <button
                     type="button"
-                    aria-label={`Xóa bước ${idx + 1}`}
                     onClick={() =>
-                      setSubtasks((prev) =>
-                        prev.filter((row) => row._key !== step._key),
-                      )
+                      setSubtasks((prev) => [
+                        ...prev,
+                        {
+                          _key: `new-${++nextStepKey.current}`,
+                          text: "",
+                          done: false,
+                        },
+                      ])
                     }
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-zinc-300 text-rose-600 dark:border-zinc-700 dark:text-rose-300"
+                    className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-2 py-1 text-xs font-semibold text-zinc-700 hover:border-violet-500/60 dark:border-zinc-700 dark:text-zinc-200"
                   >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                    Thêm bước
                   </button>
                 </div>
-              ))}
-            </div>
+                {subtasks.length === 0 ? (
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Bấm &ldquo;Thêm bước&rdquo; để chia nhỏ deadline.
+                  </p>
+                ) : (
+                  subtasks.map((step, idx) => (
+                    <div key={step._key} className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        aria-label={`Bước ${idx + 1}`}
+                        placeholder={`Bước ${idx + 1} (VD: Đọc tài liệu)`}
+                        value={step.text}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setError("");
+                          setSubtasks((prev) =>
+                            prev.map((row) =>
+                              row._key === step._key
+                                ? { ...row, text: val }
+                                : row,
+                            ),
+                          );
+                        }}
+                        className="w-full min-w-0 flex-1 rounded-xl border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Xóa bước ${idx + 1}`}
+                        onClick={() =>
+                          setSubtasks((prev) =>
+                            prev.filter((row) => row._key !== step._key),
+                          )
+                        }
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-zinc-300 text-rose-600 dark:border-zinc-700 dark:text-rose-300"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
 
             {error && (
               <p
@@ -756,6 +1006,76 @@ function formatFocusMinutes(minutes) {
   return `${h}g ${m}p`;
 }
 
+function SessionPeriodList({ label, room, subjects, slots }) {
+  const hasAny = subjects.some(Boolean);
+  if (!hasAny) {
+    return (
+      <p className="text-xs u213-muted">
+        {label} ({room}): (Nghỉ)
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11px] font-bold uppercase tracking-wide u213-muted">
+        {label} · {room}
+      </p>
+      <ul className="space-y-1">
+        {slots.map((slot, index) => {
+          const subject = subjects[index];
+          return (
+            <li
+              key={`${label}-t${slot.period}`}
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs ${
+                subject ? "u213-row" : "border border-dashed u213-divider opacity-75"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 font-mono text-[11px] font-bold u213-muted">
+                  Tiết {slot.period}
+                </span>
+                <span className={subject ? "font-semibold u213-ink" : "italic u213-muted"}>
+                  {subject || "(Nghỉ)"}
+                </span>
+              </span>
+              <span className="font-mono text-[11px] u213-muted">
+                {slot.startTime} – {slot.endTime}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function FixedDayPeriods({ dayKey }) {
+  const config = FIXED_TIMETABLE_WEEK[dayKey];
+  if (!config || (!config.morning.length && !config.afternoon.length)) {
+    return (
+      <p className="text-xs u213-muted">
+        Cuối tuần · Nghỉ học.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-2.5">
+      <SessionPeriodList
+        label="Sáng"
+        room={FIXED_TIMETABLE_ROOMS.morning}
+        subjects={config.morning}
+        slots={FIXED_MORNING_SLOTS}
+      />
+      <SessionPeriodList
+        label="Chiều"
+        room={FIXED_TIMETABLE_ROOMS.afternoon}
+        subjects={config.afternoon}
+        slots={FIXED_AFTERNOON_SLOTS}
+      />
+    </div>
+  );
+}
+
 export default function ScheduleTab({
   subTabTarget,
   todayKey,
@@ -775,6 +1095,7 @@ export default function ScheduleTab({
 }) {
   const [pickedDate, setPickedDate] = useState(null);
   const [calendarView, setCalendarView] = useState("week");
+  const [timetableView, setTimetableView] = useState("day");
   const [pickedMonth, setPickedMonth] = useState(null);
   const [modalState, setModalState] = useState(null); // null | { plan: object | null }
   const [deadlineModalState, setDeadlineModalState] = useState(null); // null | { deadline: object | null }
@@ -810,13 +1131,8 @@ export default function ScheduleTab({
 
   const weekdayKey =
     TIMETABLE_DAYS[(parseDateKey(selectedDate).getDay() + 6) % 7];
-  const dayLessons = useMemo(
-    () =>
-      [...(timetable[weekdayKey] || [])].sort((a, b) =>
-        a.startTime.localeCompare(b.startTime),
-      ),
-    [timetable, weekdayKey],
-  );
+  const todayWeekdayKey =
+    TIMETABLE_DAYS[(parseDateKey(todayKey).getDay() + 6) % 7];
 
   const deadlineFocusMinutes = useMemo(() => {
     const totals = new Map();
@@ -882,69 +1198,69 @@ export default function ScheduleTab({
         }
         className="space-y-3 u213-section"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            {calendarView === "week" ? (
-              <>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {calendarView === "week" ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Tuần trước"
+                    onClick={() => setSelectedDate(addDaysToKey(selectedDate, -7))}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Tuần sau"
+                    onClick={() => setSelectedDate(addDaysToKey(selectedDate, 7))}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Tháng trước"
+                    onClick={() =>
+                      setPickedMonth(shiftMonthKey(activeMonthKey, -1))
+                    }
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Tháng sau"
+                    onClick={() =>
+                      setPickedMonth(shiftMonthKey(activeMonthKey, 1))
+                    }
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </>
+              )}
+              {(selectedDate !== todayKey ||
+                (calendarView === "month" &&
+                  activeMonthKey !== todayKey.slice(0, 7))) && (
                 <button
                   type="button"
-                  aria-label="Tuần trước"
-                  onClick={() => setSelectedDate(addDaysToKey(selectedDate, -7))}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
+                  onClick={() => setSelectedDate(todayKey)}
+                  className="u213-control rounded-xl px-2.5 py-1 text-xs font-semibold"
                 >
-                  <ChevronLeft className="h-4 w-4" />
+                  Hôm nay
                 </button>
-                <button
-                  type="button"
-                  aria-label="Tuần sau"
-                  onClick={() => setSelectedDate(addDaysToKey(selectedDate, 7))}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  aria-label="Tháng trước"
-                  onClick={() =>
-                    setPickedMonth(shiftMonthKey(activeMonthKey, -1))
-                  }
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Tháng sau"
-                  onClick={() =>
-                    setPickedMonth(shiftMonthKey(activeMonthKey, 1))
-                  }
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl u213-control"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </>
-            )}
-            {(selectedDate !== todayKey ||
-              (calendarView === "month" &&
-                activeMonthKey !== todayKey.slice(0, 7))) && (
-              <button
-                type="button"
-                onClick={() => setSelectedDate(todayKey)}
-                className="u213-control rounded-xl px-2.5 py-1 text-xs font-semibold"
-              >
-                Hôm nay
-              </button>
-            )}
-          </div>
+              )}
+            </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
             <div
               role="group"
               aria-label="Chế độ xem lịch"
-              className="inline-flex rounded-xl border u213-divider p-0.5"
+              className="inline-flex shrink-0 rounded-xl border u213-divider p-0.5"
             >
               {[
                 ["week", "Tuần"],
@@ -968,20 +1284,23 @@ export default function ScheduleTab({
                 </button>
               ))}
             </div>
-
-            <label className="inline-flex items-center gap-1.5 text-xs u213-muted">
-              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-              <input
-                type="date"
-                aria-label="Chọn ngày cụ thể"
-                value={selectedDate}
-                onChange={(e) => {
-                  if (e.target.value) setSelectedDate(e.target.value);
-                }}
-                className="u213-control min-w-0 rounded-lg px-2 py-1 font-mono text-xs"
-              />
-            </label>
           </div>
+
+          <label className="flex items-center justify-between gap-2 text-xs u213-muted">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Chọn ngày</span>
+            </span>
+            <input
+              type="date"
+              aria-label="Chọn ngày cụ thể"
+              value={selectedDate}
+              onChange={(e) => {
+                if (e.target.value) setSelectedDate(e.target.value);
+              }}
+              className="u213-control min-w-0 rounded-lg px-2 py-1 font-mono text-xs"
+            />
+          </label>
         </div>
 
         {calendarView === "week" ? (
@@ -1320,67 +1639,133 @@ export default function ScheduleTab({
   const timetableContent = (
     <section
       aria-labelledby="fixed-timetable-heading"
-      className="space-y-2.5 u213-section"
+      className="space-y-3 u213-section"
     >
-      <div className="flex items-center justify-between">
-        <h2 id="fixed-timetable-heading" className="text-sm font-bold u213-ink">
-          Thời khóa biểu cố định
-        </h2>
-        <span className="font-mono text-xs u213-muted">
-          {WEEKDAY_SHORT[(parseDateKey(selectedDate).getDay() + 6) % 7]}
-        </span>
-      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <h2 id="fixed-timetable-heading" className="text-sm font-bold u213-ink">
+            Thời khóa biểu · {FIXED_TIMETABLE_CLASS}
+          </h2>
+          <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/12 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+            <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+            Cố định
+          </span>
+        </div>
 
-      <div className="u213-summary">
-        <LessonTotal total={weekLessonTotal} />
-        <span>tiết học trong tuần</span>
-      </div>
-      <div
-        className="u213-chart"
-        role="group"
-        aria-label="Số tiết học theo ngày"
-      >
-        {weekDays.map((date, index) => (
-          <button
-            key={date}
-            type="button"
-            className="u213-chart-day"
-            aria-label={`${fullDateFormat.format(parseDateKey(date))}, ${weekLessonCounts[index]} tiết học`}
-            aria-pressed={date === selectedDate}
-            onClick={() => setSelectedDate(date)}
-          >
-            <span className="u213-bar-track" aria-hidden="true">
-              <span
-                className="u213-bar"
-                style={{
-                  height: `${(100 * weekLessonCounts[index]) / maxLessonCount}%`,
-                  animationDelay: `${0.08 + index * 0.06}s`,
-                }}
-              />
-            </span>
-            <span>{WEEKDAY_SHORT[index]}</span>
-          </button>
-        ))}
-      </div>
-
-      {dayLessons.length ? (
-        <ul className="space-y-1.5">
-          {dayLessons.map((lesson) => (
-            <li
-              key={lesson.id}
-              className="flex flex-wrap items-center justify-between gap-2 u213-row rounded-xl px-3 py-2 text-xs"
+        <div
+          role="group"
+          aria-label="Chế độ xem thời khóa biểu"
+          className="inline-flex shrink-0 rounded-xl border u213-divider p-0.5"
+        >
+          {[
+            ["day", "Theo ngày"],
+            ["week", "Cả tuần"],
+          ].map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={timetableView === mode}
+              onClick={() => setTimetableView(mode)}
+              className={`min-h-7 rounded-lg px-2.5 text-xs font-bold ${
+                timetableView === mode
+                  ? "bg-violet-600 text-white dark:bg-violet-500"
+                  : "u213-muted"
+              }`}
             >
-              <span className="font-semibold u213-ink">{lesson.subject}</span>
-              <span className="font-mono u213-muted">
-                {lesson.startTime} – {lesson.endTime}
-              </span>
-            </li>
+              {label}
+            </button>
           ))}
-        </ul>
+        </div>
+      </div>
+
+      {timetableView === "day" ? (
+        <>
+          <div className="u213-summary">
+            <LessonTotal total={weekLessonTotal} />
+            <span>tiết học trong tuần</span>
+          </div>
+          <div
+            className="u213-chart"
+            role="group"
+            aria-label="Số tiết học theo ngày"
+          >
+            {weekDays.map((date, index) => (
+              <button
+                key={date}
+                type="button"
+                className="u213-chart-day"
+                aria-label={`${fullDateFormat.format(parseDateKey(date))}, ${weekLessonCounts[index]} tiết học`}
+                aria-pressed={date === selectedDate}
+                onClick={() => setSelectedDate(date)}
+              >
+                <span className="u213-bar-track" aria-hidden="true">
+                  <span
+                    className="u213-bar"
+                    style={{
+                      height: `${(100 * weekLessonCounts[index]) / maxLessonCount}%`,
+                      animationDelay: `${0.08 + index * 0.06}s`,
+                    }}
+                  />
+                </span>
+                <span>{WEEKDAY_SHORT[index]}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-2 border-t u213-divider pt-2.5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold u213-ink">
+                {FIXED_TIMETABLE_WEEK[weekdayKey]?.label || WEEKDAY_SHORT[(parseDateKey(selectedDate).getDay() + 6) % 7]}
+              </p>
+              <span className="font-mono text-xs u213-muted">
+                {shortDateFormat.format(parseDateKey(selectedDate))}
+              </span>
+            </div>
+            <FixedDayPeriods dayKey={weekdayKey} />
+          </div>
+        </>
       ) : (
-        <p className="text-xs u213-muted">
-          Không có tiết học cố định trong ngày này.
-        </p>
+        <div className="space-y-3">
+          <div className="u213-row space-y-1 rounded-2xl border p-3 text-[11px] u213-muted">
+            <p className="font-bold u213-ink">Khung giờ học cố định (45p/tiết)</p>
+            <p>
+              <strong className="u213-ink">Sáng ({FIXED_TIMETABLE_ROOMS.morning}):</strong>{" "}
+              07:30 · Tiết 1→2 nghỉ 15p, còn lại nghỉ 10p
+            </p>
+            <p>
+              <strong className="u213-ink">Chiều ({FIXED_TIMETABLE_ROOMS.afternoon}):</strong>{" "}
+              13:30 · Tiết 2→3 nghỉ 15p, còn lại nghỉ 10p
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            {["mon", "tue", "wed", "thu", "fri"].map((dayKey) => {
+              const info = FIXED_TIMETABLE_WEEK[dayKey];
+              const count = timetable[dayKey]?.length ?? 0;
+              return (
+                <article
+                  key={dayKey}
+                  className="space-y-2 rounded-2xl border u213-divider p-3"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b u213-divider pb-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-xs font-bold u213-ink">{info.label}</h3>
+                      {dayKey === todayWeekdayKey && (
+                        <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300">
+                          Hôm nay
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] u213-muted">
+                      {count} tiết
+                    </span>
+                  </div>
+                  <FixedDayPeriods dayKey={dayKey} />
+                </article>
+              );
+            })}
+          </div>
+        </div>
       )}
     </section>
   );
@@ -1491,6 +1876,7 @@ export default function ScheduleTab({
         <PlanModal
           initialPlan={modalState.plan}
           defaultDate={selectedDate}
+          todayKey={todayKey}
           timetable={timetable}
           onSave={onSavePlan}
           onClose={() => setModalState(null)}

@@ -7,6 +7,14 @@ import { fresh, transact, STORAGE_KEY } from "../src/store/storage.js";
 import { transition } from "../src/store/actions.js";
 import { parseBackup } from "../src/store/schema.js";
 import { elapsedAt, remainingAt } from "../src/store/focus.js";
+import { createFixedTimetable12A10 } from "../src/utils/timetable12A10.js";
+import { ABORT_REASONS, computeDailyDiscipline, computeDisciplineOverview, getYesterdayCarryovers } from "../src/utils/discipline.js";
+import {
+  buildDailySnapshots,
+  buildHistoryCsv,
+  buildHistoryTimeline,
+  computeHistorySummary,
+} from "../src/utils/historyTimeline.js";
 import {
   buildTransactionsCsv,
   computeCategoryBreakdown,
@@ -120,6 +128,313 @@ function scenario(now = at(28), seed) {
     writes: () => writes,
   };
 }
+test("locking exactly three commitments is atomic and failed commitments require a reason", async () => {
+  const s = scenario();
+  const day = "2026-11-28";
+  for (const items of [["A", "B"], ["A", "B", "C", "D"], ["A", "B", " "]]) {
+    assert.equal((await s.run("lockDailyCommitments", items)).ok, false);
+    assert.deepEqual(s.read().dailyLogs[day].commitments, []);
+  }
+  const items = [" A ", "B", { title: "C", carriedDays: 2 }];
+  const results = await Promise.all([s.run("lockDailyCommitments", items), s.run("lockDailyCommitments", items)]);
+  assert.deepEqual(results.map((r) => r.ok), [true, false]);
+  const commitments = s.read().dailyLogs[day].commitments;
+  assert.deepEqual(commitments.map((c) => [c.title, c.carriedDays]), [["A", 0], ["B", 0], ["C", 2]]);
+  const status = (...args) => s.run("updateCommitmentStatus", commitments[0].id, ...args);
+  assert.equal((await status("failed", " ")).ok, false);
+  assert.equal((await status("invalid")).ok, false);
+  assert.equal(s.read().dailyLogs[day].commitments[0].status, "pending");
+  await status("failed", " Bận ");
+  assert.equal(s.read().dailyLogs[day].commitments[0].failReason, "Bận");
+  for (const next of ["done", "pending"]) {
+    await status(next);
+    const item = s.read().dailyLogs[day].commitments[0];
+    assert.deepEqual([item.status, item.failReason], [next, ""]);
+  }
+  assert.equal(computeHistorySummary([], s.read()).discipline.evaluatedDays, 1);
+});
+
+test("yesterday's unfinished work is carried or dropped once, respecting today's lock", async () => {
+  const s = scenario();
+  const sourceDate = "2026-11-28", today = "2026-11-29";
+  await s.run("lockDailyCommitments", [{ title: "A", carriedDays: 2 }, "B", "C"]);
+  for (const title of ["D", "E", "Recurring", "Finished"])
+    await s.run("saveSchedulePlan", null, { title, date: sourceDate,
+      repeat: title === "Recurring" ? "daily" : "none", completed: title === "Finished" });
+  s.setTime(at(29));
+  const debt = getYesterdayCarryovers(s.read(), today);
+  assert.deepEqual(debt.map((item) => item.title), ["A", "B", "C", "D", "E"]);
+  const [a, b, c, d, e] = debt;
+  const resolve = (item, action, reason) => s.run("resolveYesterdayItem", { ...item, action, reason });
+  for (const item of [b, e]) assert.equal((await resolve(item, "drop", " ")).ok, false);
+  assert.deepEqual(getYesterdayCarryovers(s.read(), today), debt);
+  assert.equal((await resolve(a, "carry")).ok, true);
+  await s.run("lockDailyCommitments", ["New", "A", "More"]);
+  assert.equal(s.read().dailyLogs[today].commitments[1].carriedDays, 3);
+  await resolve(c, "carry");
+  await resolve(d, "carry");
+  await resolve(b, "drop", " Bận ");
+  const attempts = await Promise.all([resolve(e, "drop", "Hủy"), resolve(e, "drop", "Hủy")]);
+  assert.deepEqual(attempts.map((r) => r.ok), [true, false]);
+  const state = s.read();
+  assert.deepEqual(getYesterdayCarryovers(state, today), []);
+  assert.deepEqual(state.dailyLogs[sourceDate].commitments.map((item) => [item.status, item.failReason]),
+    [["failed", "Dời sang hôm nay"], ["failed", "Bận"], ["failed", "Dời sang hôm nay"]]);
+  assert.deepEqual(state.schedulePlans.filter((p) => p.date === today).map((p) => [p.title, p.carriedDays]),
+    [["D", 1], ["C", 1]]);
+  assert.deepEqual(state.dailyLogs[today].droppedTasks.map((item) => [item.title, item.reason, item.sourceDate]),
+    [["B", "Bận", sourceDate], ["E", "Hủy", sourceDate]]);
+  const entries = buildHistoryTimeline(state);
+  const dropped = entries.filter((entry) => entry.typeLabel === "Bỏ việc");
+  assert.equal(dropped.length, 2);
+  assert.ok(dropped.some((item) => item.detail === "Lý do: Bận" && item.category === "plan" && item.navTab === "home"));
+  assert.equal(buildDailySnapshots(state, entries)[0].plansDoneCount, 0);
+  // Only yesterday's "Finished" plan counts as completed.
+  assert.equal(computeHistorySummary(entries, state).countsByCategory.plan, 1);
+});
+
+test.each(["countdown", "stopwatch"])("canceling a %s with a reason records an abort in history", async (mode) => {
+  const s = scenario();
+  const day = "2026-11-28";
+  await s.run("setTimerMode", mode);
+  await s.run("startTimer");
+  s.setTime(at(28, 12, 7) + 59000);
+  await s.run("pauseTimer");
+  const result = await s.run("cancelTimer", "  Mất tập trung  ");
+  assert.equal(result.sound, "tick");
+  assert.deepEqual(result.notices, [{ message: "Đã ghi nhận phá phiên tập trung.", type: "warning" }]);
+  await s.run("cancelTimer", "idle");
+  await s.run("startTimer");
+  await s.run("cancelTimer");
+  const state = s.read();
+  assert.equal(state.timer.status, "idle");
+  assert.deepEqual(state.dailyLogs[day].abortedFocusSessions, [{
+    id: result.id + "-abort", tagId: "tag-math", tagName: "Toán", minutesElapsed: 7,
+    plannedMinutes: 25, mode, reason: "Mất tập trung", abortedAt: result.iso,
+  }]);
+  assert.equal(state.dailyLogs[day].focusMinutes, 0);
+  assert.deepEqual(state.dailyLogs[day].disciplineTargets, {
+    focusTarget: 90, sleepCurfewHour: 23, dailyBudget: 71429,
+  });
+  const [entry] = buildHistoryTimeline(state);
+  assert.deepEqual([entry.typeLabel, entry.tone, entry.detail, entry.metricLabel, entry.navTab, entry.navSubTab],
+    ["Phá phiên", "rose", "Lý do: Mất tập trung", mode === "stopwatch" ? "7p" : "7/25p", "train", "focus"]);
+  assert.equal(buildDailySnapshots(state)[0].abortCount, 1);
+});
+
+test("discipline scores local curfew, commitments, focus, spending and aborts by date", () => {
+  const state = fresh(at(28)).state;
+  const day = "2026-11-28";
+  const log = state.dailyLogs[day];
+  Object.assign(log, {
+    commitmentsLocked: true,
+    commitments: [{ status: "done" }, { status: "done" }, { status: "pending" }],
+    focusMinutes: 120,
+    sleepStartAt: new Date(at(28, 22, 30)).toISOString(),
+    abortedFocusSessions: [{ reason: ABORT_REASONS[0] }],
+  });
+  state.settings.weeklyBudget = 700;
+  state.transactions = [
+    { type: "expense", dateKey: day, amount: 101 },
+    { type: "income", dateKey: day, amount: 1000 },
+    { type: "expense", dateKey: "2026-11-27", amount: 1 },
+  ];
+  assert.deepEqual(computeDailyDiscipline(state, day), {
+    score: 77, passed: true, status: "passed",
+    breakdown: { commitments: 27, focus: 25, curfew: 20, clean: 5 },
+    stats: { commitmentsDone: 2, commitmentsTotal: 3, commitmentsLocked: true,
+      focusMinutes: 120, focusTarget: 90, curfewMet: true, abortCount: 1, dailyExpense: 101, dailyBudget: 100 },
+  });
+  log.sleepStartAt = new Date(at(29, 0, 30)).toISOString();
+  assert.equal(computeDailyDiscipline(state, day).breakdown.curfew, 0);
+  log.bedtimeChecklist = { phone: true, bag: true, alarm: true };
+  assert.equal(computeDailyDiscipline(state, day).breakdown.curfew, 20);
+  state.transactions[0].amount = 100;
+  assert.equal(computeDailyDiscipline(state, day).breakdown.clean, 10);
+  state.dailyLogs["2026-11-27"] = {
+    abortedFocusSessions: [0, 1, 0, 1].map((index) => ({ reason: ABORT_REASONS[index] })),
+  };
+  const overview = { avgScore: 41, evaluatedDays: 2, passedDays: 1, totalAborts: 5,
+    topAbortReasons: [{ reason: ABORT_REASONS[0], count: 3 }, { reason: ABORT_REASONS[1], count: 2 }] };
+  assert.deepEqual(computeDisciplineOverview(state, [day, "2026-11-27"]), overview);
+  assert.deepEqual(computeHistorySummary(buildHistoryTimeline(state), state).discipline, overview);
+});
+
+test("updating discipline targets freezes legacy dates and applies the new goals today", async () => {
+  const yesterday = "2026-11-27";
+  const today = "2026-11-28";
+  const seed = fresh(at(27)).state;
+  seed.settings.dailyFocusTargetMinutes = 60;
+  const legacyLog = seed.dailyLogs[yesterday];
+  legacyLog.focusMinutes = 60;
+  delete legacyLog.disciplineTargets;
+  delete legacyLog.sleepCurfewMet;
+  const s = scenario(at(28), seed);
+  await s.run("startTimer", 60);
+  s.setTime(at(28, 13));
+  await s.run("sync");
+  const before = s.read();
+  assert.equal(before.dailyLogs[yesterday].disciplineTargets, null);
+  assert.equal(before.dailyLogs[yesterday].sleepCurfewMet, null);
+  assert.equal(before.dailyLogs[today].disciplineTargets.focusTarget, 60);
+  assert.equal(computeDailyDiscipline(before, yesterday).breakdown.focus, 25);
+
+  await s.run("updateSettings", { dailyFocusTargetMinutes: 120 });
+  const after = s.read();
+  assert.deepEqual(after.dailyLogs[yesterday].disciplineTargets, {
+    focusTarget: 60, sleepCurfewHour: 23, dailyBudget: 71429,
+  });
+  assert.equal(computeDailyDiscipline(after, yesterday).breakdown.focus, 25);
+  assert.equal(after.dailyLogs[today].disciplineTargets.focusTarget, 120);
+  assert.equal(computeDailyDiscipline(after, today).breakdown.focus, 13);
+
+  s.setTime(at(29));
+  await s.run("updateSettings", { sleepCurfewHour: 22, weeklyBudget: 1, budgetPeriodDays: 30 });
+  assert.deepEqual(s.read().dailyLogs[today].disciplineTargets, {
+    focusTarget: 120, sleepCurfewHour: 23, dailyBudget: 71429,
+  });
+  assert.deepEqual(s.read().dailyLogs["2026-11-29"].disciplineTargets, {
+    focusTarget: 120, sleepCurfewHour: 22, dailyBudget: 1,
+  });
+});
+
+test("a night earns curfew points on the start date and duration on the wake date", async () => {
+  const night = "2026-11-27";
+  const morning = "2026-11-28";
+  const s = scenario(at(27, 13));
+  await s.run("startSleep");
+  assert.equal(s.read().dailyLogs[night].sleepCurfewMet, null);
+  s.setTime(at(27, 14));
+  await s.run("endSleep");
+  s.setTime(at(27, 22, 30));
+  await s.run("startSleep");
+  const asleep = s.read();
+  assert.equal(asleep.dailyLogs[night].sleepCurfewMet, true);
+  assert.equal(computeDailyDiscipline(asleep, night).breakdown.curfew, 20);
+  assert.equal(buildDailySnapshots(asleep).find((day) => day.dateKey === night).discipline.stats.curfewMet, true);
+
+  s.setTime(at(28, 6, 30));
+  await s.run("endSleep");
+  const awake = s.read();
+  assert.equal(awake.dailyLogs[morning].sleepMinutes, 480);
+  assert.equal(awake.dailyLogs[morning].disciplineTargets.sleepCurfewHour, 23);
+  assert.equal(computeDailyDiscipline(awake, night).breakdown.curfew, 20);
+  assert.equal(computeDailyDiscipline(awake, morning).breakdown.curfew, 0);
+
+  const late = scenario(at(28, 0, 30));
+  await late.run("startSleep");
+  const lateState = late.read();
+  assert.equal(lateState.dailyLogs[night].sleepCurfewMet, false);
+  assert.equal(computeDailyDiscipline(lateState, night).breakdown.curfew, 0);
+  assert.equal(buildDailySnapshots(lateState)[0].dateKey, night);
+});
+
+test("discipline marks an unfinished current day as in progress and a past day as missed", () => {
+  const today = "2026-11-28";
+  const yesterday = "2026-11-27";
+  const state = fresh(at(28)).state;
+  state.dailyLogs[today].focusMinutes = 10;
+  assert.equal(computeDailyDiscipline(state, today, today).status, "in_progress");
+  assert.equal(computeDailyDiscipline(state, yesterday, today).status, "missed");
+  assert.equal(computeDailyDiscipline(state, today).status, "missed");
+  assert.equal(buildDailySnapshots(state, [], { todayKey: today })[0].discipline.status, "in_progress");
+});
+
+test("hidden Vault records cannot enter the timeline, day details, summary or CSV", async () => {
+  const today = "2026-11-28";
+  const s = scenario(at(26));
+  await s.run("saveVaultNote", null, {
+    title: "Private note title", content: "Private note body", url: "https://example.test/private",
+  });
+  s.setTime(at(27));
+  const debt = await s.run("saveDebt", null, {
+    direction: "lent", person: "Private borrower", amount: 87654, note: "Private debt note",
+  });
+  await s.run("toggleDebtSettled", debt.id);
+  await s.run("addTransaction", { type: "income", amount: 12345, category: "other", title: "Private income" });
+  s.setTime(at(28));
+  await s.run("checkInToday");
+  await s.run("addTransaction", { type: "expense", amount: 98765, category: "study", title: "Private expense" });
+  const state = s.read();
+  const fullEntries = buildHistoryTimeline(state);
+  const fullSummary = computeHistorySummary(fullEntries, state);
+  assert.equal(fullSummary.countsByCategory.finance, 3);
+  assert.equal(fullSummary.countsByCategory.notes, 1);
+  assert.equal(fullSummary.settledDebtsCount, 1);
+  assert.equal(buildDailySnapshots(state, fullEntries)[0].discipline.stats.dailyExpense, 98765);
+
+  const options = { hideVault: true, todayKey: today };
+  const entries = buildHistoryTimeline(state, options);
+  assert.deepEqual(entries.map((entry) => entry.category), ["daily"]);
+  const snapshots = buildDailySnapshots(state, fullEntries, options);
+  assert.deepEqual(snapshots, buildDailySnapshots(state, entries, options));
+  assert.deepEqual(snapshots.map((day) => day.dateKey), [today]);
+  assert.deepEqual([snapshots[0].expenseTotal, snapshots[0].incomeTotal], [0, 0]);
+  assert.equal(snapshots[0].discipline.stats.dailyExpense, 0);
+  assert.equal(snapshots[0].discipline.breakdown.clean, 15);
+  const summary = computeHistorySummary(fullEntries, state, options);
+  assert.deepEqual(summary, computeHistorySummary(entries, state, options));
+  assert.deepEqual([
+    summary.expenseTotal, summary.incomeTotal, summary.netBalance, summary.settledDebtsCount,
+    summary.countsByCategory.finance, summary.countsByCategory.notes,
+  ], [0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(summary.topExpenseCategories, []);
+  assert.deepEqual([summary.totalEntries, summary.activeDays], [1, 1]);
+  const csv = buildHistoryCsv(fullEntries, options);
+  assert.equal(csv, buildHistoryCsv(entries));
+  assert.match(csv, /Điểm danh/);
+  assert.doesNotMatch(JSON.stringify({ entries, snapshots, summary, csv }), /Private|example\.test/);
+});
+
+test("discipline settings and backups reject invalid fields before storing changes", async () => {
+  const s = scenario();
+  for (const changes of [{ strictMode: 1 }, { dailyFocusTargetMinutes: 14 }, { dailyFocusTargetMinutes: 601 },
+    { dailyFocusTargetMinutes: 30.5 }, { sleepCurfewHour: 19 }, { sleepCurfewHour: 24 }]) {
+    assert.equal((await s.run("updateSettings", { weeklyBudget: 100, ...changes })).ok, false);
+    const backup = s.read();
+    assert.equal(backup.settings.weeklyBudget, 500000);
+    Object.assign(backup.settings, changes);
+    assert.throws(() => parseBackup(JSON.stringify(backup), "2026-11-28"), /settings/);
+  }
+  assert.equal((await s.run("updateSettings", { strictMode: false, dailyFocusTargetMinutes: 15, sleepCurfewHour: 20 })).ok, true);
+  await s.run("lockDailyCommitments", ["A", "B", "C"]);
+  const backup = s.read();
+  const log = backup.dailyLogs["2026-11-28"];
+  const read = () => parseBackup(JSON.stringify(backup), "2026-11-28");
+  const validTargets = log.disciplineTargets;
+  for (const invalidTargets of [[], {},
+    { ...validTargets, focusTarget: 14 },
+    { ...validTargets, sleepCurfewHour: 24 },
+    { ...validTargets, dailyBudget: 0 },
+  ]) {
+    log.disciplineTargets = invalidTargets;
+    assert.throws(read, /disciplineTargets/);
+  }
+  log.disciplineTargets = validTargets;
+  log.sleepCurfewMet = "true";
+  assert.throws(read, /sleepCurfewMet/);
+  log.sleepCurfewMet = null;
+  log.commitments.push({ ...log.commitments[0], id: "fourth" });
+  assert.throws(read, /commitments/);
+  log.commitments.pop();
+  log.commitments[1].id = log.commitments[0].id;
+  assert.throws(read, /commitments/);
+  log.commitments = [];
+  const stamp = new Date(at(28)).toISOString();
+  log.abortedFocusSessions = [{
+    id: "abort", tagId: "tag-math", tagName: "Toán", minutesElapsed: 2,
+    plannedMinutes: 25, mode: "countdown", reason: " ", abortedAt: stamp,
+  }];
+  assert.throws(read, /abortedFocusSessions/);
+  log.abortedFocusSessions[0].reason = "Bận";
+  log.droppedTasks = [{
+    id: "drop", title: "Học", sourceDate: "2026-02-30", reason: "Bận", droppedAt: stamp,
+  }];
+  assert.throws(read, /droppedTasks/);
+  log.droppedTasks[0].sourceDate = "2026-11-27";
+  assert.deepEqual(read().dailyLogs["2026-11-28"], log);
+});
+
 test("rollover before an action uses the new log and leaves the previous Review intact", async () => {
   const s = scenario(at(28, 3, 59));
   await s.run("toggleHabit", "habit-walk", true);
@@ -166,6 +481,7 @@ test("check-in awards once per logical day and becomes available again at 04:00"
   );
   assert.equal(state.dailyLogs["2026-11-27"].xpEarned, 10);
   assert.equal(state.dailyLogs["2026-11-27"].coinsEarned, 5);
+  assert.equal(state.dailyLogs["2026-11-27"].disciplineTargets.focusTarget, 90);
   assert.equal(state.profile.totalXp, 10);
   assert.equal(state.stats.DIS, 10);
   assert.equal(state.profile.coins, 5);
@@ -337,6 +653,7 @@ test("an invalid plan preserves the note, then competing conversions commit exac
       ...draft,
       id: results[0].id,
       title: note.text,
+      carriedDays: 0,
       location: "Lớp",
       category: "personal",
       note: "",
@@ -488,68 +805,111 @@ test("daily utilities normalize old backups, round-trip new data and reject malf
     assert.throws(() => read(invalid), /Dữ liệu không hợp lệ/);
   }
 });
-test("legacy backups gain sample lessons and nullable check-ins; timetable rows round-trip and validate", () => {
+test("legacy backups gain the fixed Class 12A10 timetable and nullable check-ins", () => {
   const day = "2026-11-28";
   const backup = fresh(at(28)).state;
   const read = (state) => parseBackup(JSON.stringify(state), day);
-  const sample = backup.timetable;
   delete backup.timetable;
   delete backup.dailyLogs[day].checkedInAt;
-  assert.deepEqual(read(backup).timetable, sample);
+  assert.deepEqual(read(backup).timetable, createFixedTimetable12A10());
   assert.equal(read(backup).dailyLogs[day].checkedInAt, null);
 
-  const lesson = {
-    id: "lesson-art",
-    subject: "Mỹ thuật",
-    startTime: "09:00",
-    endTime: "09:45",
-    note: "Mang màu",
-  };
-  const timetable = { ...sample, mon: [], sun: [lesson] };
-  assert.deepEqual(read({ ...backup, timetable }).timetable, timetable);
-  for (const invalid of [
-    null,
-    { monday: [] },
-    { mon: {} },
-    { mon: [lesson, lesson] },
-    ...[
-      { subject: " " },
-      { startTime: "9:00" },
-      { endTime: "24:00" },
-      { endTime: "08:59" },
-      { note: 123 },
-    ].map((change) => ({ mon: [{ ...lesson, ...change }] })),
-  ]) {
-    assert.throws(() => read({ ...backup, timetable: invalid }), /timetable/);
-  }
+  assert.deepEqual(
+    read({ ...backup, timetable: { mon: null } }).timetable,
+    createFixedTimetable12A10(),
+  );
   backup.dailyLogs[day].checkedInAt = "2026-11-28";
   assert.throws(() => read(backup), /checkedInAt/);
 });
-test("timetable edits apply to the latest snapshot and deleting a day persists an empty schedule", async () => {
-  const s = scenario();
-  const lesson = {
-    subject: "Mỹ thuật",
-    startTime: "08:00",
-    endTime: "09:00",
-    note: "",
+
+test("importing an old timetable saves Class 12A10 while preserving the backup's progress", async () => {
+  const backup = fresh(at(28)).state;
+  backup.timetable = {
+    mon: [],
+    sun: [{
+      id: "lesson-art",
+      subject: "Mỹ thuật",
+      startTime: "08:00",
+      endTime: "09:00",
+      note: "Mang màu",
+    }],
   };
-  await Promise.all([
-    s.run("saveTimetableLesson", "sun", null, lesson),
-    s.run("saveTimetableLesson", "sun", null, {
-      ...lesson,
-      subject: "Âm nhạc",
-    }),
-  ]);
-  const [first, second] = s.read().timetable.sun;
-  await s.run("saveTimetableLesson", "sun", first.id, {
-    ...first,
-    note: "Mang màu",
-  });
-  assert.equal(s.read().timetable.sun[0].note, "Mang màu");
-  await s.run("deleteTimetableLesson", "sun", first.id);
-  await s.run("deleteTimetableLesson", "sun", second.id);
+  backup.profile.name = "Dữ liệu cũ";
+  backup.dailyLogs["2026-11-28"].focusMinutes = 25;
+
+  const s = scenario();
+  await s.run("importData", backup);
+  const writes = s.writes();
   await s.run("sync");
-  assert.deepEqual(s.read().timetable.sun, []);
+  const restored = s.read();
+  assert.deepEqual(restored.timetable, createFixedTimetable12A10());
+  assert.equal(restored.profile.name, backup.profile.name);
+  assert.equal(restored.dailyLogs["2026-11-28"].focusMinutes, 25);
+  assert.equal(s.writes(), writes);
+});
+
+test("default timetable encodes Class 12A10 fixed schedule with exact morning and afternoon bell times", () => {
+  const { timetable } = fresh(at(28)).state;
+  assert.equal(
+    Object.values(timetable).reduce((sum, items) => sum + items.length, 0),
+    29,
+  );
+  assert.deepEqual(
+    timetable.mon.map((l) => [l.subject, l.startTime, l.endTime]),
+    [
+      ["Trải nghiệm", "07:30", "08:15"],
+      ["Trải nghiệm", "08:30", "09:15"],
+      ["Tiếng Anh", "09:25", "10:10"],
+      ["Văn", "10:20", "11:05"],
+    ],
+  );
+  assert.deepEqual(
+    timetable.tue.map((l) => [l.subject, l.startTime, l.endTime]),
+    [
+      ["Văn", "07:30", "08:15"],
+      ["Văn", "08:30", "09:15"],
+      ["Hóa", "09:25", "10:10"],
+      ["Sinh", "10:20", "11:05"],
+      ["Toán", "13:30", "14:15"],
+      ["Tin", "14:25", "15:10"],
+      ["Hóa", "15:25", "16:10"],
+      ["GD địa phương", "16:20", "17:05"],
+    ],
+  );
+  assert.deepEqual(
+    timetable.wed.map((l) => [l.subject, l.startTime, l.endTime]),
+    [
+      ["Hóa", "07:30", "08:15"],
+      ["Tiếng Anh", "08:30", "09:15"],
+      ["Tiếng Anh", "09:25", "10:10"],
+      ["Lịch sử", "10:20", "11:05"],
+      ["Trải nghiệm", "11:15", "12:00"],
+    ],
+  );
+  assert.deepEqual(
+    timetable.thu.map((l) => [l.subject, l.startTime, l.endTime]),
+    [
+      ["Toán", "07:30", "08:15"],
+      ["Toán", "08:30", "09:15"],
+      ["Lý", "09:25", "10:10"],
+      ["Lý", "10:20", "11:05"],
+    ],
+  );
+  assert.deepEqual(
+    timetable.fri.map((l) => [l.subject, l.startTime, l.endTime]),
+    [
+      ["Sinh", "07:30", "08:15"],
+      ["Tin", "08:30", "09:15"],
+      ["Toán", "09:25", "10:10"],
+      ["Lý", "10:20", "11:05"],
+      ["GDQP", "13:30", "14:15"],
+      ["Lịch sử", "14:25", "15:10"],
+      ["Thể dục", "15:25", "16:10"],
+      ["Thể dục", "16:20", "17:05"],
+    ],
+  );
+  assert.deepEqual(timetable.sat, []);
+  assert.deepEqual(timetable.sun, []);
 });
 test("normalizes a missing legacy list and settings, rejects malformed collections and nested rows", () => {
   const backup = fresh(at(28)).state;
@@ -634,6 +994,8 @@ test("background focus settles exactly once on its end date, preserving its tag"
   assert.equal(data.dailyLogs["2026-11-27"].focusMinutes, 25);
   assert.equal(data.dailyLogs["2026-11-28"].focusMinutes, 0);
   assert.equal(data.dailyLogs["2026-11-27"].focusSessions[0].tagId, "tag-math");
+  assert.equal(data.dailyLogs["2026-11-27"].disciplineTargets.focusTarget, 90);
+  assert.equal(data.dailyLogs["2026-11-28"].disciplineTargets, null);
 });
 test("backup replacement cancels old timer, even if overdue", async () => {
   const s = scenario();
@@ -654,12 +1016,14 @@ test("timer display is derived from deadline, resume keeps remainder and early f
   assert.equal(s.writes(), startWrites);
   assert.equal((await s.run("completeTimerEarly")).ok, false);
   assert.equal(s.read().timer.status, "running");
+  assert.equal(s.read().dailyLogs["2026-11-28"].disciplineTargets, null);
   await s.run("pauseTimer");
   s.setTime(at(28, 13));
   await s.run("startTimer");
   s.setTime(at(28, 13, 3));
   await s.run("completeTimerEarly");
   assert.equal(s.read().dailyLogs["2026-11-28"].focusMinutes, 5);
+  assert.equal(s.read().dailyLogs["2026-11-28"].disciplineTargets.focusTarget, 90);
 });
 test("adding a minute preserves elapsed time, survives pause, and respects the duration limit", async () => {
   const s = scenario();
@@ -686,6 +1050,23 @@ test("invalid duration cannot start a timer", async () => {
     assert.equal((await s.run("startTimer", value)).ok, false);
     assert.equal(s.read().timer.status, "idle");
   }
+});
+
+test.each(["running", "paused"])("a %s stopwatch saves at most 480 minutes", async (status) => {
+  const s = scenario();
+  await s.run("setTimerMode", "stopwatch");
+  await s.run("startTimer");
+  s.setTime(at(30));
+  if (status === "paused") await s.run("pauseTimer");
+
+  const { day, ok } = await s.run("completeTimerEarly");
+  assert.equal(ok, true);
+  const { timer, dailyLogs } = s.read();
+  const log = dailyLogs[day];
+  assert.equal(timer.status, "idle");
+  assert.equal(log.focusMinutes, 480);
+  assert.deepEqual(log.focusByTag, { [timer.tagId]: 480 });
+  assert.deepEqual(log.focusSessions.map((session) => session.minutes), [480]);
 });
 
 test("legacy timer and profile migrate together and never resurrect after reset", async () => {
@@ -1226,6 +1607,10 @@ test("legacy JSON gets independent defaults and round-trips without a second sto
   delete legacy.settings.weeklyBudget;
   delete legacy.settings.budgetPeriodDays;
   delete legacy.settings.budgetConfigured;
+  for (const field of ["strictMode", "dailyFocusTargetMinutes", "sleepCurfewHour"])
+    delete legacy.settings[field];
+  for (const field of ["commitments", "commitmentsLocked", "abortedFocusSessions", "droppedTasks"])
+    delete legacy.dailyLogs[day][field];
   const lists = [
     "deadlines",
     "transactions",
@@ -1249,6 +1634,11 @@ test("legacy JSON gets independent defaults and round-trips without a second sto
     assert.deepEqual(normalized.examLogs, []);
     assert.deepEqual(normalized.prepLists, []);
     const log = normalized.dailyLogs[day];
+    assert.deepEqual([normalized.settings.strictMode, normalized.settings.dailyFocusTargetMinutes,
+      normalized.settings.sleepCurfewHour], [true, 90, 23]);
+    assert.deepEqual([log.commitments, log.commitmentsLocked, log.abortedFocusSessions, log.droppedTasks],
+      [[], false, [], []]);
+    assert.equal(normalized.schedulePlans[0].carriedDays, 0);
     assert.deepEqual(
       [log.sleepMinutes, log.sleepStartAt, log.sleepEndAt, log.workouts],
       [0, null, null, []],
@@ -1333,6 +1723,7 @@ test("invalid drafts are atomic and the same malformed fields are rejected on im
       "schedulePlans",
       { title: "Học", date: day },
       { repeat: "yearly" },
+      { carriedDays: -1 },
       { completedDates: [day, day] },
       { completedDates: ["2026-02-30"] },
     ],
@@ -1718,7 +2109,7 @@ test("examLogs, daily reflection, spaced review, finance category breakdown, deb
 });
 
 test("device reminder settings validate, normalize old backups, and collectDueReminders deduplicates", async () => {
-  const s = scenario(at(28, 7, 20));
+  const s = scenario(at(30, 7, 20));
   await s.run("sync");
   assert.equal(s.read().settings.notificationsEnabled, false);
   assert.equal(s.read().settings.reminderLeadMinutes, 15);
@@ -1745,18 +2136,18 @@ test("device reminder settings validate, normalize old backups, and collectDueRe
   const legacy = structuredClone(s.read());
   delete legacy.settings.notificationsEnabled;
   delete legacy.settings.reminderLeadMinutes;
-  const restored = parseBackup(JSON.stringify(legacy), "2026-11-28");
+  const restored = parseBackup(JSON.stringify(legacy), "2026-11-30");
   assert.equal(restored.settings.notificationsEnabled, false);
   assert.equal(restored.settings.reminderLeadMinutes, 15);
 
   await s.run("saveSchedulePlan", null, {
     title: "Họp nhóm",
-    date: "2026-11-28",
-    startTime: "07:45",
+    date: "2026-11-30",
+    startTime: "07:30",
   });
   await s.run("saveDeadline", null, {
     title: "Nộp báo cáo",
-    dueDate: "2026-11-28",
+    dueDate: "2026-11-30",
   });
   await s.run("saveChore", null, {
     title: "Dọn bàn",
@@ -1765,29 +2156,29 @@ test("device reminder settings validate, normalize old backups, and collectDueRe
   await s.run("saveBirthday", null, {
     name: "Minh",
     month: 11,
-    day: 28,
+    day: 30,
   });
 
-  // 2026-11-28 is Saturday (TIMETABLE_DAYS[(6 + 6) % 7] === "sat", sample lesson at 08:00)
-  const atMorning = at(28, 7, 35);
+  const atMorning = at(30, 7, 20);
   const due = collectDueReminders(s.read(), atMorning, new Set());
-  assert.ok(due.some((r) => r.key.startsWith("lesson:2026-11-28:")));
-  assert.ok(due.some((r) => r.key.startsWith("plan:2026-11-28:")));
-  assert.ok(due.some((r) => r.key === "deadlines:2026-11-28"));
-  assert.ok(due.some((r) => r.key === "chores:2026-11-28"));
-  assert.ok(due.some((r) => r.key.startsWith("birthday:2026-11-28:")));
+  const lessonReminder = due.find((r) => r.key.startsWith("lesson:2026-11-30:"));
+  assert.equal(lessonReminder?.body, "Trải nghiệm · 07:30–08:15");
+  assert.ok(due.some((r) => r.key.startsWith("plan:2026-11-30:")));
+  assert.ok(due.some((r) => r.key === "deadlines:2026-11-30"));
+  assert.ok(due.some((r) => r.key === "chores:2026-11-30"));
+  assert.ok(due.some((r) => r.key.startsWith("birthday:2026-11-30:")));
 
   const delivered = new Set(due.map((r) => r.key));
   assert.deepEqual(collectDueReminders(s.read(), atMorning, delivered), []);
 
-  const bedtimeDue = collectDueReminders(s.read(), at(28, 22, 5), delivered);
-  assert.ok(bedtimeDue.some((r) => r.key === "bedtime:2026-11-28"));
+  const bedtimeDue = collectDueReminders(s.read(), at(30, 22, 5), delivered);
+  assert.ok(bedtimeDue.some((r) => r.key === "bedtime:2026-11-30"));
 
   const preview = buildTodayReminderPreview(s.read(), atMorning);
   const digest = buildDailyDigestBody(preview);
   assert.ok(digest.includes("1 deadline"));
   assert.ok(digest.includes("1 kế hoạch"));
-  assert.ok(digest.includes("1 tiết học"));
+  assert.ok(digest.includes("4 tiết học"));
   assert.ok(digest.includes("1 việc định kỳ"));
   assert.ok(digest.includes("1 sinh nhật"));
 });
