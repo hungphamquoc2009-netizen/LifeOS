@@ -24,13 +24,10 @@ import {
   Repeat,
   RotateCcw,
   Search,
-  Smartphone,
   Trash2,
   Wallet,
   X,
 } from "lucide-react";
-import { transition } from "../store/actions.js";
-import { exclusive, STORAGE_KEY, transact } from "../store/storage.js";
 import {
   formatDateKey,
   formatDisplayDate,
@@ -82,6 +79,17 @@ const QUICK_AMOUNT_DELTAS = [
   { value: 50000, label: "+50k" },
   { value: 100000, label: "+100k" },
 ];
+
+const SEPAY_SYNC_KEY_STORAGE = "lifeos_sepay_sync_key";
+const INVALID_SEPAY_SYNC_KEY = "Khóa đồng bộ SePay không đúng hoặc chưa nhập.";
+
+function readSepaySyncKey() {
+  try {
+    return window.localStorage.getItem(SEPAY_SYNC_KEY_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
 
 function formatMoney(amount) {
   return `${Number(amount || 0).toLocaleString("vi-VN")}₫`;
@@ -2003,65 +2011,52 @@ export default function VaultTab({
   const [noteTagFilter, setNoteTagFilter] = useState("all");
   const [noteModal, setNoteModal] = useState(null);
   const [copiedNoteId, setCopiedNoteId] = useState(null);
-  const [copiedShortcut, setCopiedShortcut] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState("");
+  const [hasSavedSyncKey, setHasSavedSyncKey] = useState(() => Boolean(readSepaySyncKey()));
+  const [editingSyncKey, setEditingSyncKey] = useState(false);
+  const [syncKeyDraft, setSyncKeyDraft] = useState("");
   const copyTimerRef = useRef(null);
-  const shortcutCopyTimerRef = useRef(null);
 
-  useEffect(
-    () => () => {
-      clearTimeout(copyTimerRef.current);
-      clearTimeout(shortcutCopyTimerRef.current);
-    },
-    [],
-  );
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
   const walletBalances = state.walletBalances || { cash: 0, bank: 0 };
   const totalWalletBalance =
     (walletBalances.bank || 0) + (walletBalances.cash || 0);
-  const shortcutOrigin =
-    typeof window !== "undefined" && window.location?.origin
-      ? window.location.origin
-      : "https://lifeos.app";
-  const shortcutTemplateUrl = `${shortcutOrigin}/?import_tx=`;
 
-  const handleSyncSepay = async () => {
+  const handleSyncSepay = async (key) => {
     if (syncing) return;
     setSyncing(true);
     setSyncError("");
     try {
-      const response = await fetch("/api/sepay-sync");
+      const response = await fetch("/api/sepay-sync", {
+        method: "POST",
+        headers: { "x-lifeos-sync-key": key },
+      });
       const data = await response.json().catch(() => null);
+      if (response.status === 401) {
+        try {
+          if (readSepaySyncKey() === key)
+            window.localStorage.removeItem(SEPAY_SYNC_KEY_STORAGE);
+        } catch {
+          // The form lets the user re-enter the key even if storage is unavailable.
+        }
+        setHasSavedSyncKey(Boolean(readSepaySyncKey()));
+        setEditingSyncKey(true);
+        setSyncError(INVALID_SEPAY_SYNC_KEY);
+        return;
+      }
       const httpOk =
         response.ok ?? (response.status >= 200 && response.status < 300);
       if (!httpOk || !data || data.error) {
         setSyncError(
-          data?.error ||
-            `Đồng bộ SePay thất bại (HTTP ${response.status || 500}).`,
+          typeof data?.error === "string" && data.error
+            ? data.error
+            : `Đồng bộ SePay thất bại (HTTP ${response.status || 500}).`,
         );
         return;
       }
-      let ok = false;
-      if (onSyncBankTransactions) {
-        ok = await onSyncBankTransactions(data);
-      } else {
-        const res = await transact({
-          lock: exclusive,
-          clock: Date.now,
-          reduce: transition,
-          command: {
-            type: "syncBankTransactions",
-            args: [data],
-            id:
-              globalThis.crypto?.randomUUID?.() ||
-              Date.now().toString(36) + Math.random().toString(36).slice(2),
-          },
-        });
-        ok = Boolean(res?.ok);
-        window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
-      }
-      if (!ok) {
+      if (!(await onSyncBankTransactions?.(data))) {
         setSyncError("Dữ liệu SePay trả về không hợp lệ.");
       }
     } catch (err) {
@@ -2071,16 +2066,31 @@ export default function VaultTab({
     }
   };
 
-  const handleCopyShortcut = async () => {
-    if (!navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(shortcutTemplateUrl);
-      setCopiedShortcut(true);
-      clearTimeout(shortcutCopyTimerRef.current);
-      shortcutCopyTimerRef.current = setTimeout(() => setCopiedShortcut(false), 2000);
-    } catch {
-      // Clipboard API can fail in restricted contexts.
+  const startSepaySync = () => {
+    const key = readSepaySyncKey();
+    setHasSavedSyncKey(Boolean(key));
+    if (key) {
+      void handleSyncSepay(key);
+    } else {
+      setSyncError("");
+      setEditingSyncKey(true);
     }
+  };
+
+  const saveSepaySyncKey = (event) => {
+    event.preventDefault();
+    const key = syncKeyDraft.trim();
+    if (!key || syncing) return;
+    event.currentTarget.elements.namedItem("sepaySyncKey")?.blur();
+    try {
+      window.localStorage.setItem(SEPAY_SYNC_KEY_STORAGE, key);
+    } catch {
+      // The key can still be used for this request.
+    }
+    setHasSavedSyncKey(Boolean(readSepaySyncKey()));
+    setSyncKeyDraft("");
+    setEditingSyncKey(false);
+    void handleSyncSepay(key);
   };
 
   const handleCopyNote = async (note) => {
@@ -2241,8 +2251,8 @@ export default function VaultTab({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              disabled={syncing}
-              onClick={handleSyncSepay}
+              disabled={syncing || editingSyncKey}
+              onClick={startSepaySync}
               className="u213-control inline-flex min-h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-60"
             >
               <RefreshCw
@@ -2279,9 +2289,24 @@ export default function VaultTab({
             <p className="mt-1 font-mono text-sm font-bold u213-ink">
               {formatMoney(walletBalances.bank)}
             </p>
-            <p className="mt-1 text-[11px] u213-muted">
-              {formatBankSyncLabel(state.lastBankSyncAt)}
-            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] u213-muted">
+              <p>{formatBankSyncLabel(state.lastBankSyncAt)}</p>
+              {hasSavedSyncKey && (
+                <button
+                  type="button"
+                  disabled={syncing}
+                  aria-expanded={editingSyncKey}
+                  onClick={() => {
+                    setSyncError("");
+                    setSyncKeyDraft("");
+                    setEditingSyncKey(!editingSyncKey);
+                  }}
+                  className="font-semibold text-violet-700 underline underline-offset-2 disabled:opacity-60 dark:text-violet-300"
+                >
+                  {editingSyncKey ? "Hủy đổi khóa" : "Đổi khóa"}
+                </button>
+              )}
+            </div>
           </div>
           <div className="rounded-xl border u213-divider p-2.5">
             <p className="flex items-center gap-1 text-[11px] font-semibold u213-muted">
@@ -2294,6 +2319,30 @@ export default function VaultTab({
           </div>
         </div>
 
+        {editingSyncKey && (
+          <form onSubmit={saveSepaySyncKey} className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              name="sepaySyncKey"
+              aria-label="Khóa đồng bộ SePay"
+              placeholder="Nhập khóa SEPAY_SYNC_KEY"
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={syncKeyDraft}
+              onChange={(event) => setSyncKeyDraft(event.target.value)}
+              className="u213-control min-h-11 min-w-0 flex-1 rounded-xl px-3 text-base u213-ink"
+              required
+            />
+            <button
+              type="submit"
+              disabled={!syncKeyDraft.trim()}
+              className="u213-control min-h-11 shrink-0 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-60"
+            >
+              Lưu &amp; Đồng bộ
+            </button>
+          </form>
+        )}
         {syncError && (
           <p
             role="alert"
@@ -2808,40 +2857,6 @@ export default function VaultTab({
         )}
       </VaultDisclosure>
 
-      <VaultDisclosure
-        title="Tự động hóa qua iOS Shortcut"
-        icon={Smartphone}
-        summary="Link nhập nhanh"
-      >
-        <p className="text-xs leading-relaxed u213-muted">
-          Tạo Automation khi nhận thông báo biến động số dư trên iPhone, sau đó mở liên kết mẫu dưới đây kèm nội dung tin nhắn đã mã hóa URL:
-        </p>
-        <div className="u213-row flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs">
-          <code className="min-w-0 flex-1 break-all font-mono u213-ink">
-            {shortcutTemplateUrl}
-          </code>
-          <button
-            type="button"
-            onClick={handleCopyShortcut}
-            className="u213-control inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold"
-          >
-            {copiedShortcut ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-300" aria-hidden="true" />
-                Đã sao chép
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                Sao chép link
-              </>
-            )}
-          </button>
-        </div>
-        <p className="text-[11px] u213-muted">
-          Hoặc dùng tham số rời: <span className="font-mono">?tx_amount=45000&amp;tx_type=expense&amp;tx_title=...</span>
-        </p>
-      </VaultDisclosure>
     </div>
   );
 

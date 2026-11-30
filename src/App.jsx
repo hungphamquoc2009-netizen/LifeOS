@@ -385,6 +385,7 @@ export default function App() {
                   onDeleteTransaction={store.deleteTransaction}
                   onSetWalletBalances={store.setWalletBalances}
                   onTransferWalletFunds={store.transferWalletFunds}
+                  onSyncBankTransactions={store.syncBankTransactions}
                   onSaveDebt={store.saveDebt}
                   onToggleDebtSettled={store.toggleDebtSettled}
                   onDeleteDebt={store.deleteDebt}

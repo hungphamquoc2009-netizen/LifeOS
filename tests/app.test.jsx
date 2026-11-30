@@ -4064,7 +4064,7 @@ test("Home TimetableCard switches to the next day once today's last lesson has e
   expect(timetableCard().textContent).toContain("Đã học xong hôm nay (hết tiết lúc 20:00)");
 });
 
-test("VaultTab manages cash & bank balances, transfers funds, imports parsed bank SMS, and copies iOS Shortcut URL", async () => {
+test("VaultTab manages cash and bank balances, transfers funds, and imports parsed bank SMS", async () => {
   const navVault = [...container.querySelectorAll("nav button")].find((b) =>
     b.textContent.includes("Ví & Kho"),
   );
@@ -4147,25 +4147,6 @@ test("VaultTab manages cash & bank balances, transfers funds, imports parsed ban
   expect(txList.textContent).toContain("Ngân hàng");
   expect(txList.textContent).toContain("Tiền mặt");
 
-  // 5. Collapsible iOS Shortcut template link & clipboard copy
-  const shortcutSummary = [...container.querySelectorAll("summary")].find((el) =>
-    el.textContent.includes("Tự động hóa qua iOS Shortcut"),
-  );
-  expect(shortcutSummary).toBeDefined();
-  await click(shortcutSummary);
-  const expectedPrefix = `${window.location.origin}/?import_tx=`;
-  expect(container.textContent).toContain(expectedPrefix);
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  try {
-    await click(button("Sao chép link"));
-    expect(writeText).toHaveBeenCalledWith(expectedPrefix);
-  } finally {
-    delete navigator.clipboard;
-  }
 });
 
 test("App imports ?import_tx URL on launch and popstate, strips query, and enforces PIN when Vault is locked", async () => {
@@ -4268,7 +4249,7 @@ test("App imports ?import_tx URL on launch and popstate, strips query, and enfor
   }
 });
 
-test("VaultTab syncs transactions via /api/sepay-sync, handles loading/errors, updates bank balance to accumulated, and shows sync timestamp", async () => {
+test("VaultTab prompts for a SePay key, retries authorization and syncs through the store", async () => {
   const navVault = [...container.querySelectorAll("nav button")].find((b) =>
     b.textContent.includes("Ví & Kho"),
   );
@@ -4280,30 +4261,72 @@ test("VaultTab syncs transactions via /api/sepay-sync, handles loading/errors, u
         b.textContent.includes("Đồng bộ SePay") ||
         b.textContent.includes("Đang đồng bộ..."),
     );
+  const keyInput = () =>
+    balanceSection().querySelector('input[placeholder="Nhập khóa SEPAY_SYNC_KEY"]');
+  const saveKeyButton = () => balanceSection().querySelector('form button[type="submit"]');
+  const changeKeyButton = () =>
+    [...balanceSection().querySelectorAll("button")].find((b) => b.textContent === "Đổi khóa");
+  const sepayRequests = (spy) =>
+    spy.mock.calls.filter(([url]) => url === "/api/sepay-sync");
+  const requestOptions = (key) => ({
+    method: "POST",
+    headers: { "x-lifeos-sync-key": key },
+  });
+  const keyStorage = "lifeos_sepay_sync_key";
+  const apiKey = "test-lifeos-sync-key";
 
   await click(navVault);
   expect(balanceSection().textContent).toContain("Chưa đồng bộ SePay");
 
-  // 1. Server/network error displays inline alert without crashing
+  // Without a stored key, opening the input sends no request.
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-    if (String(url).includes("/api/sepay-sync")) {
+    if (url === "/api/sepay-sync") {
       return {
         ok: false,
-        status: 500,
-        json: async () => ({ error: "Chưa cấu hình SEPAY_API_TOKEN trên Vercel." }),
+        status: 401,
+        json: async () => ({ error: "Khóa đồng bộ SePay không đúng hoặc chưa nhập." }),
       };
     }
     throw new Error("Offline");
   });
 
   await click(syncButton());
+  expect(sepayRequests(fetchSpy)).toHaveLength(0);
+  expect(keyInput().type).toBe("password");
+  expect(keyInput().autofocus).toBe(false);
+  expect(saveKeyButton().disabled).toBe(true);
+  const blurInput = vi.spyOn(keyInput(), "blur");
+  await setInput(keyInput(), "wrong-key");
+  await click(saveKeyButton());
+  expect(blurInput).toHaveBeenCalled();
+  expect(sepayRequests(fetchSpy).at(-1)).toEqual(["/api/sepay-sync", requestOptions("wrong-key")]);
+  expect(keyInput()).not.toBeNull();
+  expect(localStorage.getItem(keyStorage)).toBeNull();
+  expect(balanceSection().querySelector('[role="alert"]').textContent).toContain(
+    "Khóa đồng bộ SePay không đúng hoặc chưa nhập.",
+  );
+  expect(saved().lastBankSyncAt).toBeNull();
+
+  fetchSpy.mockImplementation(async (url) => {
+    if (url !== "/api/sepay-sync") throw new Error("Offline");
+    return {
+      ok: false,
+      status: 500,
+      json: async () => ({ error: "Chưa cấu hình SEPAY_API_TOKEN trên Vercel." }),
+    };
+  });
+  await setInput(keyInput(), apiKey);
+  await click(saveKeyButton());
+  expect(sepayRequests(fetchSpy).at(-1)).toEqual(["/api/sepay-sync", requestOptions(apiKey)]);
   await waitUntil(() => Boolean(balanceSection().querySelector('[role="alert"]')));
   expect(balanceSection().querySelector('[role="alert"]').textContent).toContain(
     "Chưa cấu hình SEPAY_API_TOKEN trên Vercel.",
   );
   expect(balanceSection().textContent).toContain("Chưa đồng bộ SePay");
+  expect(localStorage.getItem(keyStorage)).toBe(apiKey);
+  expect(changeKeyButton()).toBeDefined();
 
-  // 2. Successful SePay sync shows loading state, adds bank transactions, and sets bank balance to latest accumulated
+  // A saved key is reused for the next sync.
   let resolveFetch;
   const sepayPayload = {
     status: 200,
@@ -4330,7 +4353,7 @@ test("VaultTab syncs transactions via /api/sepay-sync, handles loading/errors, u
     ],
   };
   fetchSpy.mockImplementation((url) => {
-    if (String(url).includes("/api/sepay-sync")) {
+    if (url === "/api/sepay-sync") {
       return new Promise((resolve) => {
         resolveFetch = resolve;
       });
@@ -4343,6 +4366,7 @@ test("VaultTab syncs transactions via /api/sepay-sync, handles loading/errors, u
   });
   expect(syncButton().textContent).toContain("Đang đồng bộ...");
   expect(syncButton().disabled).toBe(true);
+  expect(sepayRequests(fetchSpy).at(-1)).toEqual(["/api/sepay-sync", requestOptions(apiKey)]);
 
   await act(async () => {
     resolveFetch({
@@ -4375,4 +4399,22 @@ test("VaultTab syncs transactions via /api/sepay-sync, handles loading/errors, u
   expect(txList.textContent).toContain("Hoan tien sach");
   expect(txList.textContent).toContain("Ngân hàng");
   expect(saved().transactions.every((tx) => tx.account === "bank")).toBe(true);
+  expect(container.textContent).toContain("Đã đồng bộ SePay: 2 giao dịch mới.");
+
+  await click(changeKeyButton());
+  expect(keyInput().value).toBe("");
+  fetchSpy.mockImplementation(async (url) => {
+    if (url !== "/api/sepay-sync") throw new Error("Offline");
+    return { ok: true, status: 200, json: async () => sepayPayload };
+  });
+  const replacementKey = "test-lifeos-new-key";
+  await setInput(keyInput(), replacementKey);
+  await click(saveKeyButton());
+  expect(sepayRequests(fetchSpy).at(-1)).toEqual(["/api/sepay-sync", requestOptions(replacementKey)]);
+  expect(localStorage.getItem(keyStorage)).toBe(replacementKey);
+  expect(keyInput()).toBeNull();
+  expect(saved().transactions).toHaveLength(2);
+  const snapshot = await exclusive((view) => view.getItem(STORAGE_KEY));
+  expect(snapshot).not.toContain(apiKey);
+  expect(snapshot).not.toContain(replacementKey);
 });

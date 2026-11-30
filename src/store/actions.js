@@ -672,7 +672,7 @@ const handlers = {
       (existing) => ({
         createdAt: existing?.createdAt ?? ctx.iso,
         dateKey: draft.dateKey ?? existing?.dateKey ?? ctx.calendarDate,
-        account: draft.account === undefined ? entrySchemas.transactions.defaults.account : draft.account,
+        account: draft.account ?? existing?.account ?? entrySchemas.transactions.defaults.account,
       }),
       transactions,
       (item, existing) => {
@@ -1082,6 +1082,12 @@ const handlers = {
       if (!target.some((row) => row.id === item.id)) {
         if (collection === "transactions") {
           if (!appendWalletTransaction(ctx, structuredClone(restored))) return;
+          if (restored.id.startsWith(SEPAY_TRANSACTION_PREFIX)) {
+            const externalId = restored.id.slice(SEPAY_TRANSACTION_PREFIX.length);
+            ctx.state.deletedBankTxIds = ctx.state.deletedBankTxIds.filter(
+              (id) => id !== externalId,
+            );
+          }
         } else target.push(structuredClone(restored));
       }
     } else {

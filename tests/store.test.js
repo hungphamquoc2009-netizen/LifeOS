@@ -2,6 +2,7 @@ import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
+import sepaySyncHandler from "../api/sepay-sync.js";
 import { useLifeOSStore } from "../src/hooks/useLifeOSStore.js";
 import { fresh, transact, STORAGE_KEY } from "../src/store/storage.js";
 import { transition } from "../src/store/actions.js";
@@ -1432,6 +1433,9 @@ test("wallet balances track transaction edits, deletion, undo and internal trans
   assert.equal((await s.run("saveTransaction", id, { amount: 0, account: "cash" })).ok, false);
   assert.deepEqual(balance(), { cash: 100000, bank: 455000 });
   await s.run("saveTransaction", id, { amount: 20000 });
+  assert.equal(s.read().transactions[0].account, "bank");
+  assert.deepEqual(balance(), { cash: 100000, bank: 480000 });
+  await s.run("saveTransaction", id, { account: "cash" });
   assert.equal(s.read().transactions[0].account, "cash");
   assert.deepEqual(balance(), { cash: 80000, bank: 500000 });
 
@@ -1654,6 +1658,79 @@ test("SePay prevents duplicate imports after cache eviction, deletion and backup
   assert.match(replay.notices[0].message, /0 giao dịch mới/);
   assert.equal(restored.read().transactions.length, 501);
   assert.deepEqual(restored.read().walletBalances, { cash: 0, bank: 5010 });
+});
+
+test("undoing deletion restores a SePay transaction and clears its deletion ID", async () => {
+  const s = scenario();
+  const entry = { id: "77", amount_in: "100.00" };
+  await s.run("syncBankTransactions", [entry]);
+  const [transaction] = s.read().transactions;
+  const deleted = await s.run("deleteTransaction", transaction.id);
+  assert.deepEqual(s.read().deletedBankTxIds, ["77"]);
+  assert.equal(s.read().walletBalances.bank, 0);
+
+  await s.run("restoreDeletedItem", deleted.notices[0].undo);
+  assert.deepEqual(s.read().deletedBankTxIds, []);
+  assert.deepEqual(s.read().transactions, [transaction]);
+  assert.equal(s.read().walletBalances.bank, 100);
+  assert.match((await s.run("syncBankTransactions", [entry])).notices[0].message, /0 giao dịch mới/);
+  assert.equal(s.read().transactions.length, 1);
+});
+
+test("the SePay API rejects unauthorized requests before fetching and disables caching", async () => {
+  const call = async (method, headers = {}) => {
+    const sentHeaders = {};
+    const response = {
+      setHeader: (name, value) => { sentHeaders[name] = value; },
+      status: (status) => ({ json: (body) => ({ status, body, headers: sentHeaders }) }),
+    };
+    const result = await sepaySyncHandler({ method, headers }, response);
+    assert.equal(result.headers["Cache-Control"], "no-store, max-age=0");
+    return result;
+  };
+  const key = "test-sync-key";
+  const token = "test-sepay-token";
+  const payload = { transactions: [] };
+  const upstream = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    json: async () => payload,
+  });
+  try {
+    vi.stubEnv("SEPAY_SYNC_KEY", undefined);
+    vi.stubEnv("SEPAY_API_TOKEN", token);
+    vi.stubEnv("SEPAY_ACCOUNT_NUMBER", "001234567");
+    const get = await call("GET");
+    assert.equal(get.status, 405);
+    assert.equal(get.headers.Allow, "POST");
+    const unconfigured = await call("POST");
+    assert.equal(unconfigured.status, 500);
+    assert.deepEqual(unconfigured.body, { error: "Chưa cấu hình SEPAY_SYNC_KEY trên Vercel." });
+
+    vi.stubEnv("SEPAY_SYNC_KEY", key);
+    for (const value of [undefined, "short", "wrong-sync-k!", [key, key]]) {
+      const unauthorized = await call("POST", { "x-lifeos-sync-key": value });
+      assert.equal(unauthorized.status, 401);
+      assert.deepEqual(unauthorized.body, { error: "Khóa đồng bộ SePay không đúng hoặc chưa nhập." });
+    }
+    assert.equal(upstream.mock.calls.length, 0);
+
+    const success = await call("POST", { "x-lifeos-sync-key": key });
+    assert.equal(success.status, 200);
+    assert.deepEqual(success.body, payload);
+    const [url, options] = upstream.mock.calls[0];
+    assert.equal(url, "https://my.sepay.vn/userapi/transactions/list?limit=25&account_number=001234567");
+    assert.equal(options.method, "GET");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+    assert.equal(options.headers["x-lifeos-sync-key"], undefined);
+
+    upstream.mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}) });
+    const upstreamDenied = await call("POST", { "x-lifeos-sync-key": key });
+    assert.equal(upstreamDenied.status, 502);
+    assert.match(upstreamDenied.body.error, /SEPAY_API_TOKEN/);
+  } finally {
+    upstream.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 test("backups predating wallets retain their transactions with a zero balance and cash default", async () => {
