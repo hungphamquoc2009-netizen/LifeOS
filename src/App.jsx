@@ -308,6 +308,9 @@ export default function App() {
               onOpenSchedule={() => navigate("schedule")}
               onOpenTimetable={() => navigate("schedule", "timetable")}
               onOpenTrain={() => navigate("train")}
+              onOpenIelts={() => navigate("train", "ielts")}
+              onSaveIeltsLog={store.saveIeltsLog}
+              onDeleteIeltsLog={store.deleteIeltsLog}
               onStartSleep={store.startSleep}
               onEndSleep={store.endSleep}
               onAddTransaction={store.addTransaction}
@@ -370,6 +373,9 @@ export default function App() {
                   onDeleteWorkout={store.deleteWorkout}
                   onSaveExamLog={store.saveExamLog}
                   onDeleteExamLog={store.deleteExamLog}
+                  onSaveIeltsLog={store.saveIeltsLog}
+                  onDeleteIeltsLog={store.deleteIeltsLog}
+                  onUpdateSettings={store.updateSettings}
                 />
               )}
               {activeTab === "vault" && (

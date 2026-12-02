@@ -4,6 +4,7 @@ import {
   getLogicalDateKey,
 } from "../utils/dateUtils.js";
 import { isDateKey } from "../utils/scheduleUtils.js";
+import { IELTS_SKILL_IDS, inferIeltsSkillFromText } from "../utils/ieltsStats.js";
 import {
   DAILY_CHECK_IN_REWARD,
   DAILY_REVIEW_REWARD,
@@ -21,6 +22,8 @@ import {
   isSleepCurfewHour,
   isCountdown,
   isHexHash,
+  isIeltsTargetBand,
+  isIeltsWeeklyGoal,
   isPositiveInteger,
   isReminderLeadMinutes,
   isSchedulePlan,
@@ -196,6 +199,33 @@ function snapshotDailyTargets(state, log) {
   log.disciplineTargets ??= snapshotTargetsFrom(state.settings);
 }
 
+function autoMarkIeltsDay(ctx, dateKey, inferredSkill = null, autoNote = "") {
+  if (!isDateKey(dateKey) || dateKey > ctx.day) return;
+  const log = logFor(ctx.state, dateKey);
+  const hasSkill = IELTS_SKILL_IDS.includes(inferredSkill);
+  if (log.ielts) {
+    if (hasSkill && !log.ielts.skills.includes(inferredSkill))
+      log.ielts.skills.push(inferredSkill);
+    return;
+  }
+  log.ielts = {
+    skills: hasSkill ? [inferredSkill] : [],
+    note: autoNote.trim().slice(0, 240),
+    source: "auto",
+    loggedAt: ctx.iso,
+  };
+}
+
+function onFocusRecorded(ctx, day, log) {
+  snapshotDailyTargets(ctx.state, log);
+  const session = log.focusSessions.at(-1);
+  if (
+    session.minutes >= 15 &&
+    (session.tagId === "tag-english" || /ielts|tiếng anh|english/i.test(session.tagName))
+  )
+    autoMarkIeltsDay(ctx, day);
+}
+
 function endSleep(ctx) {
   const start = ctx.state.profile.sleepingSince;
   if (!start) return;
@@ -358,7 +388,7 @@ const handlers = {
     const recordedCount = log.focusSessions.length;
     focusActions.completeTimerEarly(ctx);
     if (log.focusSessions.length > recordedCount)
-      snapshotDailyTargets(ctx.state, log);
+      onFocusRecorded(ctx, ctx.day, log);
   },
   cancelTimer(ctx, reason) {
     const log = logFor(ctx.state, ctx.day);
@@ -941,7 +971,7 @@ const handlers = {
         ? { maxScore: round2(draft.maxScore) }
         : {}),
     };
-    saveAndNotify(
+    const saved = saveAndNotify(
       ctx,
       "examLogs",
       id,
@@ -949,6 +979,41 @@ const handlers = {
       "Đã lưu bài luyện đề.",
       "Đã cập nhật bài luyện đề.",
     );
+    if (saved && id == null && /ielts/i.test(draft.subject + " " + draft.title)) {
+      const skill = inferIeltsSkillFromText(draft.title + " " + draft.subject);
+      autoMarkIeltsDay(ctx, draft.dateKey, skill, draft.title);
+    }
+  },
+  saveIeltsLog(ctx, dateKey, draft = {}) {
+    const targetDay = dateKey || ctx.day;
+    if (!isDateKey(targetDay)) return warn(ctx, "Ngày học IELTS không hợp lệ.");
+    if (targetDay > ctx.day)
+      return warn(ctx, "Không thể đánh dấu ngày học IELTS trong tương lai.");
+    if (!draft || typeof draft !== "object" || Array.isArray(draft))
+      return warn(ctx, "Dữ liệu không hợp lệ.");
+    const { skills = [], note = "" } = draft;
+    if (!Array.isArray(skills))
+      return warn(ctx, "Kỹ năng IELTS không hợp lệ.");
+    const uniqueSkills = [...new Set(skills)];
+    if (!uniqueSkills.every((id) => IELTS_SKILL_IDS.includes(id)))
+      return warn(ctx, "Kỹ năng IELTS không hợp lệ.");
+    if (typeof note !== "string") return warn(ctx, "Ghi chú IELTS không hợp lệ.");
+    const log = logFor(ctx.state, targetDay);
+    const message = log.ielts ? "Đã cập nhật nhật ký học IELTS." : "Đã đánh dấu ngày học IELTS.";
+    log.ielts = {
+      skills: uniqueSkills,
+      note: note.trim().slice(0, 240),
+      source: "manual",
+      loggedAt: ctx.iso,
+    };
+    feedback(ctx, message);
+  },
+  deleteIeltsLog(ctx, dateKey) {
+    const log = ctx.state.dailyLogs[dateKey || ctx.day];
+    if (log?.ielts) {
+      log.ielts = null;
+      feedback(ctx, "Đã bỏ đánh dấu ngày học IELTS.", "tick", "info");
+    }
   },
   deleteExamLog: (ctx, id) =>
     removeAndNotify(
@@ -1142,6 +1207,12 @@ const handlers = {
     if (name.trim()) ctx.state.profile.name = name.trim();
   },
   updateSettings(ctx, changes) {
+    if (changes && Object.hasOwn(changes, "ieltsWeeklyGoal") && !isIeltsWeeklyGoal(changes.ieltsWeeklyGoal))
+      return warn(ctx, "Mục tiêu IELTS phải từ 1 đến 7 ngày mỗi tuần.");
+    if (changes && Object.hasOwn(changes, "ieltsTargetBand") && !isIeltsTargetBand(changes.ieltsTargetBand))
+      return warn(ctx, "Điểm mục tiêu IELTS phải từ 4 đến 9, theo bước 0.5.");
+    if (changes && Object.hasOwn(changes, "ieltsExamDate") && changes.ieltsExamDate !== null && !isDateKey(changes.ieltsExamDate))
+      return warn(ctx, "Ngày thi IELTS không hợp lệ.");
     if (changes && Object.hasOwn(changes, "strictMode") && typeof changes.strictMode !== "boolean")
       return warn(ctx, "Chế độ kỷ luật không hợp lệ.");
     if (changes && Object.hasOwn(changes, "dailyFocusTargetMinutes") && !isDailyFocusTarget(changes.dailyFocusTargetMinutes))
@@ -1199,6 +1270,9 @@ const handlers = {
     if (changesWaterGoal && !isWaterGoal(changes.waterGoal))
       return warn(ctx, "Mục tiêu nước phải là số nguyên dương.");
     const { settings, dailyLogs } = ctx.state;
+    const changesIeltsGoal = changes && ["ieltsWeeklyGoal", "ieltsTargetBand", "ieltsExamDate"].some(
+      (key) => Object.hasOwn(changes, key) && changes[key] !== settings[key],
+    );
     const changesTargets = changes && [
       "dailyFocusTargetMinutes",
       "sleepCurfewHour",
@@ -1236,6 +1310,7 @@ const handlers = {
     ) {
       feedback(ctx, "Đã lưu cài đặt thông báo nhắc nhở.", "success");
     }
+    if (changesIeltsGoal) feedback(ctx, "Đã lưu mục tiêu IELTS.", "success");
   },
   toggleMinimumViableMode(ctx) {
     ctx.state.settings.minimumViableMode =
@@ -1282,7 +1357,7 @@ export function transition(snapshot, command, now) {
       recordFocus(ctx, timer.plannedMinutes, true, endedAt);
       // A countdown that finished in the background may belong to an earlier day.
       const focusDay = getLogicalDateKey(new Date(endedAt), state.settings.resetHour);
-      snapshotDailyTargets(state, logFor(state, focusDay));
+      onFocusRecorded(ctx, focusDay, logFor(state, focusDay));
     }
     advanceDay(state, ctx.day, ctx.notices);
   }

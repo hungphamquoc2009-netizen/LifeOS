@@ -43,6 +43,7 @@ const isVisibleHistoryEntry = (entry) =>
 
 const hasVisibleSnapshotActivity = (snap, vaultLocked) =>
   snap.totalRecords > 0 ||
+  Boolean(snap.ielts) ||
   snap.focusMinutes > 0 ||
   snap.focusSessionsCount > 0 ||
   snap.sleepMinutes > 0 ||
@@ -610,11 +611,16 @@ export default function HistoryTab({
                     {snap.totalRecords} bản ghi trong ngày
                   </p>
                 </div>
-                {(snap.checkedIn || snap.energy !== null || snap.mood !== null) && (
+                {(snap.checkedIn || snap.ielts || snap.energy !== null || snap.mood !== null) && (
                   <div className="flex flex-wrap items-center gap-1">
                     {snap.checkedIn && (
                       <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
                         Điểm danh{snap.checkInTime ? ` ${snap.checkInTime}` : ""}
+                      </span>
+                    )}
+                    {snap.ielts && (
+                      <span className="rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                        IELTS{snap.ielts.skills?.length ? ` (${snap.ielts.skills.length})` : ""}
                       </span>
                     )}
                     {snap.energy !== null && (

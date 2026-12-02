@@ -7,6 +7,7 @@ import {
   Clock,
   CloudRain,
   CloudSun,
+  GraduationCap,
   MapPin,
   Moon,
   Plus,
@@ -31,6 +32,10 @@ import CheckInStreak from "./CheckInStreak.jsx";
 import CountdownCard from "./CountdownCard.jsx";
 import { QuickNotesCard } from "./DailyTools.jsx";
 import HomeEnergySlider from "./HomeEnergySlider.jsx";
+import {
+  IeltsSkillChips,
+  toggleSkillSelection,
+} from "./IeltsTrackerPanel.jsx";
 import Modal from "./Modal.jsx";
 import NeonCheckbox from "./NeonCheckbox.jsx";
 import SmartHints from "./SmartHints.jsx";
@@ -503,6 +508,104 @@ function TodayPlansCard({
   );
 }
 
+function HomeIeltsQuickPanel({
+  dateKey,
+  ieltsLog,
+  onSave,
+  onDelete,
+  onOpenIelts,
+  onDone,
+}) {
+  const [skills, setSkills] = useState(() => ieltsLog?.skills ?? []);
+  const [note, setNote] = useState(() => ieltsLog?.note ?? "");
+  const [pending, setPending] = useState(false);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    setPending(true);
+    try {
+      const ok = await onSave?.(dateKey, { skills, note });
+      if (ok !== false) onDone?.();
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const remove = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      const ok = await onDelete?.(dateKey);
+      if (ok !== false) onDone?.();
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div
+      id="home-ielts-panel"
+      className="mt-2.5 space-y-2.5 rounded-2xl border border-blue-300/60 bg-white/85 p-3 text-zinc-900 dark:border-blue-300/20 dark:bg-zinc-950/60 dark:text-zinc-100"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-bold">Học IELTS hôm nay</p>
+        {onOpenIelts && (
+          <button
+            type="button"
+            onClick={onOpenIelts}
+            className="text-xs font-semibold text-blue-700 hover:underline dark:text-blue-300"
+          >
+            Lịch IELTS
+          </button>
+        )}
+      </div>
+
+      <form onSubmit={submit} className="space-y-2">
+        <IeltsSkillChips
+          selectedSkills={skills}
+          onToggle={(id) =>
+            setSkills((prev) => toggleSkillSelection(prev, id))
+          }
+          disabled={pending}
+          variant="home"
+        />
+
+        <input
+          type="text"
+          aria-label="Ghi chú IELTS hôm nay"
+          placeholder="Ghi chú ngắn (tùy chọn)..."
+          maxLength={240}
+          disabled={pending}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          className="w-full min-w-0 rounded-xl border border-zinc-300 bg-white px-3 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+        />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="submit"
+            disabled={pending}
+            className="inline-flex min-h-8 flex-1 items-center justify-center rounded-xl bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-60 dark:bg-blue-500"
+          >
+            Lưu
+          </button>
+          {ieltsLog && onDelete && (
+            <button
+              type="button"
+              disabled={pending}
+              onClick={remove}
+              className="inline-flex min-h-8 items-center rounded-xl border border-rose-500/40 px-3 text-xs font-semibold text-rose-600 hover:bg-rose-500/10 disabled:opacity-60 dark:text-rose-300"
+            >
+              Bỏ tick
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export default function MorningDashboard({
   name,
   sleepingSince = null,
@@ -519,6 +622,9 @@ export default function MorningDashboard({
   onEndSleep,
   onAddTransaction,
   onOpenTrain,
+  onOpenIelts,
+  onSaveIeltsLog,
+  onDeleteIeltsLog,
   schedulePlans = [],
   deadlines = [],
   recurringChores = [],
@@ -533,6 +639,7 @@ export default function MorningDashboard({
   const [now, setNow] = useState(() => new Date());
   const [checkingIn, setCheckingIn] = useState(false);
   const [energyOpen, setEnergyOpen] = useState(false);
+  const [ieltsOpen, setIeltsOpen] = useState(false);
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
   const weather = useWeather(now);
@@ -602,6 +709,18 @@ export default function MorningDashboard({
   const quickActionClass =
     "flex min-h-12 min-[420px]:min-h-11 flex-col items-center justify-center gap-1 rounded-2xl border px-1.5 py-1.5 text-[11px] font-bold leading-tight transition-colors min-[420px]:flex-row min-[420px]:gap-1.5 min-[420px]:text-xs";
   const savedEnergy = todayLog?.reflection?.energy;
+  const todayIelts = todayLog?.ielts ?? null;
+  const ieltsSkillCount = todayIelts?.skills?.length ?? 0;
+  const ieltsPillLabel = todayIelts
+    ? ieltsSkillCount > 0
+      ? `IELTS ✓ (${ieltsSkillCount})`
+      : "IELTS ✓"
+    : "Tick IELTS";
+  const ieltsPanelKey = `${activeTodayKey}|${
+    todayIelts
+      ? `${todayIelts.source}|${todayIelts.skills.join(",")}|${todayIelts.note}`
+      : "none"
+  }`;
 
   return (
     <>
@@ -631,7 +750,7 @@ export default function MorningDashboard({
         <p className="mt-1 text-xs text-zinc-700 first-letter:uppercase min-[400px]:text-sm dark:text-zinc-300">
           {dateFormat.format(now)}
         </p>
-        {(weatherSummary || onSaveReflection) && (
+        {(weatherSummary || onSaveReflection || onSaveIeltsLog) && (
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {weatherSummary && (
               <button
@@ -678,6 +797,29 @@ export default function MorningDashboard({
                 </span>
               </button>
             )}
+            {onSaveIeltsLog && (
+              <button
+                type="button"
+                aria-expanded={ieltsOpen}
+                aria-controls="home-ielts-panel"
+                onClick={() => setIeltsOpen((prev) => !prev)}
+                className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  todayIelts
+                    ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:border-emerald-400/40 dark:bg-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-500/30"
+                    : "border-blue-300/60 bg-white/80 text-blue-900 hover:bg-white dark:border-blue-300/20 dark:bg-zinc-950/45 dark:text-blue-100 dark:hover:bg-zinc-950/70"
+                }`}
+              >
+                <GraduationCap
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    todayIelts
+                      ? "text-emerald-600 dark:text-emerald-300"
+                      : "text-sky-600 dark:text-sky-300"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{ieltsPillLabel}</span>
+              </button>
+            )}
           </div>
         )}
         {energyOpen && onSaveReflection && (
@@ -688,6 +830,17 @@ export default function MorningDashboard({
               onSave={onSaveReflection}
             />
           </div>
+        )}
+        {ieltsOpen && onSaveIeltsLog && (
+          <HomeIeltsQuickPanel
+            key={ieltsPanelKey}
+            dateKey={activeTodayKey}
+            ieltsLog={todayIelts}
+            onSave={onSaveIeltsLog}
+            onDelete={onDeleteIeltsLog}
+            onOpenIelts={onOpenIelts}
+            onDone={() => setIeltsOpen(false)}
+          />
         )}
       </section>
 

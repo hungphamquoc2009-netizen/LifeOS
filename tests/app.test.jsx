@@ -4418,3 +4418,172 @@ test("VaultTab prompts for a SePay key, retries authorization and syncs through 
   expect(snapshot).not.toContain(apiKey);
   expect(snapshot).not.toContain(replacementKey);
 });
+
+test("Home quick IELTS tick, Rèn luyện -> IELTS calendar/goal, and Lịch sử integration work end-to-end", async () => {
+  await unmountApp();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(new Date(2026, 11, 2, 10, 0));
+  await renderApp();
+
+  const navButton = (label) =>
+    [...container.querySelectorAll("nav button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+  const ieltsPill = () =>
+    [
+      ...container.querySelectorAll(
+        'section[aria-labelledby="greeting-name"] button',
+      ),
+    ].find((b) => b.getAttribute("aria-controls") === "home-ielts-panel");
+  const homePanel = () => container.querySelector("#home-ielts-panel");
+
+  expect(ieltsPill().textContent).toContain("Tick IELTS");
+  await click(ieltsPill());
+  expect(homePanel()).not.toBeNull();
+
+  const homeSkill = (label) =>
+    [...homePanel().querySelectorAll('[aria-label="Kỹ năng IELTS"] button')].find(
+      (b) => b.textContent.trim() === label,
+    );
+  await click(homeSkill("Reading"));
+  await click(homeSkill("Writing"));
+  expect(homeSkill("Reading").getAttribute("aria-pressed")).toBe("true");
+  expect(homeSkill("Writing").getAttribute("aria-pressed")).toBe("true");
+  await setInput(
+    homePanel().querySelector('input[aria-label="Ghi chú IELTS hôm nay"]'),
+    "Cam 18 Test 2",
+  );
+  await click(homePanel().querySelector('button[type="submit"]'));
+
+  await waitUntil(
+    () =>
+      Boolean(saved().dailyLogs["2026-12-02"]?.ielts) &&
+      ieltsPill().textContent.includes("IELTS ✓"),
+  );
+  expect(saved().dailyLogs["2026-12-02"].ielts).toMatchObject({
+    skills: ["reading", "writing"],
+    note: "Cam 18 Test 2",
+    source: "manual",
+  });
+  expect(ieltsPill().textContent).toContain("IELTS ✓ (2)");
+  expect(homePanel()).toBeNull();
+
+  // Re-open pill and jump via "Lịch IELTS" to Rèn luyện -> IELTS
+  await click(ieltsPill());
+  expect(homePanel().textContent).toContain("Bỏ tick");
+  const openIeltsBtn = [...homePanel().querySelectorAll("button")].find(
+    (b) => b.textContent.trim() === "Lịch IELTS",
+  );
+  await click(openIeltsBtn);
+  await waitUntil(() =>
+    Boolean(container.querySelector('section[aria-label="Lịch học IELTS theo tháng"]')),
+  );
+
+  expect(container.querySelector("main").id).toBe("train");
+  expect(
+    container.querySelector('[role="tab"][aria-selected="true"]').textContent,
+  ).toContain("IELTS");
+
+  const overview = () =>
+    container.querySelector('section[aria-label="Tổng quan mục tiêu IELTS"]');
+  const calendar = () =>
+    container.querySelector('section[aria-label="Lịch học IELTS theo tháng"]');
+
+  expect(overview().textContent).toContain("1 ngày");
+  expect(overview().textContent).toContain("1/5 ngày");
+  expect(calendar().textContent).toContain("Tháng 12, 2026");
+  expect(calendar().textContent).toContain("1 ngày đã học");
+  expect(
+    calendar().querySelector('button[aria-current="date"]').getAttribute("aria-label"),
+  ).toContain("đã học IELTS");
+  expect(
+    calendar().querySelector('button[aria-label^="03/12/2026"]').disabled,
+  ).toBe(true);
+
+  // Backfill yesterday from monthly calendar
+  const yesterdayBtn = calendar().querySelector('button[aria-label^="01/12/2026"]');
+  expect(yesterdayBtn.disabled).toBe(false);
+  await click(yesterdayBtn);
+  expect(container.querySelector("#ielts-checkin-heading").textContent).toContain("01/12");
+
+  const activePanel = () =>
+    container.querySelector('[role="tabpanel"]:not([hidden])');
+  const panelSkill = (label) =>
+    [...activePanel().querySelectorAll('[aria-label="Kỹ năng IELTS"] button')].find(
+      (b) => b.textContent.trim() === label,
+    );
+  await click(panelSkill("Listening"));
+  await setInput(
+    activePanel().querySelector('input[aria-label="Ghi chú buổi học IELTS"]'),
+    "Nghe Part 1-4",
+  );
+  await click(
+    activePanel().querySelector(
+      'section[aria-labelledby="ielts-checkin-heading"] button[type="submit"]',
+    ),
+  );
+  await waitUntil(() => Boolean(saved().dailyLogs["2026-12-01"]?.ielts));
+  expect(saved().dailyLogs["2026-12-01"].ielts).toMatchObject({
+    skills: ["listening"],
+    note: "Nghe Part 1-4",
+    source: "manual",
+  });
+  expect(overview().textContent).toContain("2 ngày");
+  expect(calendar().textContent).toContain("2 ngày đã học");
+
+  // Edit weekly goal, target band, and exam date
+  const editGoalBtn = [...activePanel().querySelectorAll("button")].find(
+    (b) => b.textContent.trim() === "Sửa mục tiêu",
+  );
+  await click(editGoalBtn);
+  const goalDialog = () =>
+    container.querySelector('dialog[open][aria-label="Sửa mục tiêu IELTS"]');
+  expect(goalDialog()).not.toBeNull();
+  await act(async () => {
+    const weeklySelect = goalDialog().querySelector(
+      'select[aria-label="Mục tiêu tuần IELTS"]',
+    );
+    weeklySelect.value = "6";
+    weeklySelect.dispatchEvent(new Event("change", { bubbles: true }));
+    const bandSelect = goalDialog().querySelector(
+      'select[aria-label="Band mục tiêu IELTS"]',
+    );
+    bandSelect.value = "7.5";
+    bandSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await setInput(
+    goalDialog().querySelector('input[aria-label="Ngày thi IELTS"]'),
+    "2026-12-12",
+  );
+  await click(goalDialog().querySelector('button[type="submit"]'));
+  await waitUntil(() => !goalDialog());
+
+  expect(saved().settings.ieltsWeeklyGoal).toBe(6);
+  expect(saved().settings.ieltsTargetBand).toBe(7.5);
+  expect(saved().settings.ieltsExamDate).toBe("2026-12-12");
+  expect(overview().textContent).toContain("2/6 ngày");
+  expect(overview().textContent).toContain("Band 7.5");
+  expect(overview().textContent).toContain("Còn 10 ngày");
+
+  // Verify Lịch sử (Nhật ký and Theo ngày)
+  await click(navButton("Lịch sử"));
+  const listSection = () =>
+    container.querySelector('section[aria-label="Danh sách lịch sử hoạt động"]');
+  await waitUntil(() => Boolean(listSection()));
+  expect(listSection().textContent).toContain("Học IELTS");
+  expect(listSection().textContent).toContain("IELTS · Reading, Writing");
+  expect(listSection().textContent).toContain("IELTS · Listening");
+
+  await click(
+    [...container.querySelectorAll('[role="tab"]')].find((b) =>
+      b.textContent.includes("Theo ngày"),
+    ),
+  );
+  const dailySection = container.querySelector(
+    'section[aria-label="Nhật ký chi tiết theo ngày"]',
+  );
+  expect(dailySection.textContent).toContain("Hôm nay · 02/12");
+  expect(dailySection.textContent).toContain("IELTS (2)");
+  expect(dailySection.textContent).toContain("Hôm qua · 01/12");
+  expect(dailySection.textContent).toContain("IELTS (1)");
+});

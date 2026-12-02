@@ -10,6 +10,7 @@ import {
   Dumbbell,
   Flag,
   Flame,
+  GraduationCap,
   Lock,
   Moon,
   Pause,
@@ -47,6 +48,7 @@ import {
 } from "../utils/weeklySummary.js";
 import { getWorkoutHeatmap, getWorkoutRecords } from "../utils/workoutStats.js";
 import FlipFocusTimer from "./FlipFocusTimer.jsx";
+import IeltsTrackerPanel from "./IeltsTrackerPanel.jsx";
 import Modal from "./Modal.jsx";
 import ScheduleFeatureTabs from "./ScheduleFeatureTabs.jsx";
 
@@ -175,6 +177,9 @@ export default function TrainTab({
   onDeleteWorkout,
   onSaveExamLog,
   onDeleteExamLog,
+  onSaveIeltsLog,
+  onDeleteIeltsLog,
+  onUpdateSettings,
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [customMinutes, setCustomMinutes] = useState(
@@ -1874,6 +1879,17 @@ export default function TrainTab({
     </div>
   );
 
+  const ieltsContent = (
+    <IeltsTrackerPanel
+      dailyLogs={state.dailyLogs}
+      settings={state.settings}
+      todayKey={todayKey}
+      onSaveIeltsLog={onSaveIeltsLog}
+      onDeleteIeltsLog={onDeleteIeltsLog}
+      onUpdateSettings={onUpdateSettings}
+    />
+  );
+
   return (
     <div className="px-4 pb-6 pt-4">
       <ScheduleFeatureTabs
@@ -1899,6 +1915,12 @@ export default function TrainTab({
             label: "Luyện đề",
             icon: BookOpenCheck,
             content: examsContent,
+          },
+          {
+            key: "ielts",
+            label: "IELTS",
+            icon: GraduationCap,
+            content: ieltsContent,
           },
           {
             key: "weekly",

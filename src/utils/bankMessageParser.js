@@ -74,14 +74,34 @@ function findTransactionAmount(text) {
   return explicitAmount ?? bareAmount;
 }
 
+const mbBankPrefix =
+  /^(?:Q[A-Z0-9]{6,}\s+)?(?:APPMB\d*\s+)?(?:(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8,}\s+)*/i;
+const transferCodePrefix = /^(?:MBVCB|FT|TRACE|QR)\w*[\s.:-]+/i;
+const outerPunctuation = /^[\s:;,.|–—-]+|[\s:;,.|–—-]+$/gu;
+
+function stripTransactionPrefixes(value) {
+  let current = value;
+  for (;;) {
+    const next = current
+      .replace(mbBankPrefix, "")
+      .replace(transferCodePrefix, "");
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 function cleanTitle(value) {
-  return value
+  const base = value
     .replace(/(?:^|[\s;|,.-])(?:lúc|luc) +\d{1,2}:\d{2}.*$/isu, "")
     .replace(
       /(?:^|[\s;|,.-])(?:(?:ref(?:erence)?|trace|mã (?:giao dịch|gd|tham chiếu)|ma (?:giao dich|gd|tham chieu)) *[:#]? *[a-z0-9-]{6,}|(?=[a-z0-9-]*\d)[a-z0-9-]{10,})[\s;|,.]*$/iu,
       "",
     )
-    .replace(/^[\s:;,.|–—-]+|[\s:;,.|–—-]+$/gu, "");
+    .replace(outerPunctuation, "");
+  if (!base) return "";
+  const cleaned = stripTransactionPrefixes(base).replace(outerPunctuation, "");
+  return cleaned || base;
 }
 
 function cleanImplicitTitle(value) {
@@ -201,6 +221,15 @@ export function normalizeSePayPayload(payload, todayKey = formatDateKey(new Date
         category: inferCategory(title),
       },
     });
+  }
+  const hasPositiveBalance = transactions.some(
+    ({ transaction }) =>
+      transaction.accumulatedBalance !== null && transaction.accumulatedBalance > 0,
+  );
+  if (!hasPositiveBalance) {
+    for (const { transaction } of transactions) {
+      transaction.accumulatedBalance = null;
+    }
   }
   return transactions
     .sort((a, b) =>

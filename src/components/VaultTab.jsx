@@ -2234,10 +2234,10 @@ export default function VaultTab({
     <div className="space-y-4 u213-section">
       <section
         aria-labelledby="wallet-balances-heading"
-        className="u213-row space-y-2.5 rounded-2xl border p-3.5"
+        className="u213-row min-w-0 space-y-2.5 rounded-2xl border p-3.5"
       >
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
+        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
             <h2
               id="wallet-balances-heading"
               className="text-xs font-bold u213-muted"
@@ -2280,17 +2280,17 @@ export default function VaultTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          <div className="rounded-xl border u213-divider p-2.5">
-            <p className="flex items-center gap-1 text-[11px] font-semibold u213-muted">
+        <div className="grid min-w-0 grid-cols-2 gap-2 text-xs">
+          <div className="min-w-0 rounded-xl border u213-divider p-2.5">
+            <p className="flex min-w-0 items-center gap-1 text-[11px] font-semibold u213-muted">
               <Landmark className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              Tài khoản ngân hàng
+              <span className="min-w-0 truncate">Tài khoản ngân hàng</span>
             </p>
-            <p className="mt-1 font-mono text-sm font-bold u213-ink">
+            <p className="mt-1 min-w-0 truncate font-mono text-sm font-bold u213-ink">
               {formatMoney(walletBalances.bank)}
             </p>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] u213-muted">
-              <p>{formatBankSyncLabel(state.lastBankSyncAt)}</p>
+            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] u213-muted">
+              <p className="min-w-0">{formatBankSyncLabel(state.lastBankSyncAt)}</p>
               {hasSavedSyncKey && (
                 <button
                   type="button"
@@ -2308,12 +2308,12 @@ export default function VaultTab({
               )}
             </div>
           </div>
-          <div className="rounded-xl border u213-divider p-2.5">
-            <p className="flex items-center gap-1 text-[11px] font-semibold u213-muted">
+          <div className="min-w-0 rounded-xl border u213-divider p-2.5">
+            <p className="flex min-w-0 items-center gap-1 text-[11px] font-semibold u213-muted">
               <Banknote className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              Tiền mặt
+              <span className="min-w-0 truncate">Tiền mặt</span>
             </p>
-            <p className="mt-1 font-mono text-sm font-bold u213-ink">
+            <p className="mt-1 min-w-0 truncate font-mono text-sm font-bold u213-ink">
               {formatMoney(walletBalances.cash)}
             </p>
           </div>
@@ -2461,7 +2461,7 @@ export default function VaultTab({
 
       <section
         aria-labelledby="transactions-heading"
-        className="space-y-2.5 border-t u213-divider pt-3"
+        className="min-w-0 space-y-2.5 border-t u213-divider pt-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="transactions-heading" className="text-sm font-bold u213-ink">
@@ -2544,15 +2544,15 @@ export default function VaultTab({
         </div>
 
         {filteredTransactions.length ? (
-          <ul id="recent-transactions" className="space-y-1.5">
+          <ul id="recent-transactions" className="min-w-0 space-y-1.5">
             {visibleTransactions.map((tx) => (
               <li
                 key={tx.id}
-                className="u213-row flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+                className="u213-row flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold u213-ink">{tx.title}</p>
-                  <p className="flex flex-wrap items-center gap-1.5 u213-muted">
+                  <p className="min-w-0 truncate font-semibold u213-ink">{tx.title}</p>
+                  <p className="flex min-w-0 flex-wrap items-center gap-1.5 u213-muted">
                     <span>
                       {TX_CATEGORIES[tx.category] || "Khác"} ·{" "}
                       <span className="font-mono">

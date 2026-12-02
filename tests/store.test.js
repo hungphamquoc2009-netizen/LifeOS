@@ -33,6 +33,7 @@ import {
   verifyVaultPin,
 } from "../src/utils/pinHash.js";
 import { getWorkoutHeatmap, getWorkoutRecords } from "../src/utils/workoutStats.js";
+import { computeIeltsStats, getIeltsMonthGrid, inferIeltsSkillFromText } from "../src/utils/ieltsStats.js";
 import {
   buildScheduleIcs,
   downloadScheduleIcs,
@@ -134,6 +135,164 @@ function scenario(now = at(28), seed) {
     writes: () => writes,
   };
 }
+test("IELTS manual marks support backfilling, validation, updating and deletion", async () => {
+  const s = scenario();
+  const today = "2026-11-28";
+  const past = "2026-11-24";
+  const result = await s.run("saveIeltsLog");
+  assert.equal(result.notices[0].message, "Đã đánh dấu ngày học IELTS.");
+  const manual = { skills: [], note: "", source: "manual", loggedAt: new Date(at(28)).toISOString() };
+  assert.deepEqual(s.read().dailyLogs[today].ielts, manual);
+  const updated = await s.run("saveIeltsLog", today, { skills: ["writing", "writing"], note: "  Task 1  " });
+  assert.equal(updated.notices[0].message, "Đã cập nhật nhật ký học IELTS.");
+  const saved = { ...manual, skills: ["writing"], note: "Task 1" };
+  for (const draft of [{ skills: ["reading", "unknown"] }, { skills: "reading" }, { note: 12 }]) {
+    assert.equal((await s.run("saveIeltsLog", today, draft)).ok, false);
+    assert.deepEqual(s.read().dailyLogs[today].ielts, saved);
+  }
+  await s.run("saveIeltsLog", past, { note: "a".repeat(250) });
+  assert.equal(s.read().dailyLogs[past].ielts.note.length, 240);
+  const future = await s.run("saveIeltsLog", "2026-11-29");
+  assert.equal(future.ok, false);
+  assert.equal(future.notices[0].message, "Không thể đánh dấu ngày học IELTS trong tương lai.");
+  assert.equal(s.read().dailyLogs["2026-11-29"], undefined);
+  await s.run("deleteIeltsLog", past);
+  assert.equal(s.read().dailyLogs[past].ielts, null);
+  assert.deepEqual(s.read().dailyLogs[today].ielts, saved);
+});
+
+test("IELTS streaks and skill counts respect week, rolling window and neglect boundaries", () => {
+  const days = {
+    "2026-10-24": ["listening"], "2026-10-25": [], "2026-10-26": [], "2026-10-27": [],
+    "2026-10-30": ["reading"], "2026-11-21": [], "2026-11-22": [],
+    "2026-11-24": ["writing"], "2026-11-26": ["reading"], "2026-11-27": ["reading"],
+  };
+  const logs = Object.fromEntries(Object.entries(days).map(([day, skills]) => [day, { ielts: { skills } }]));
+  const { neglectedSkills, ...stats } = computeIeltsStats(logs, "2026-11-28", 9);
+  assert.deepEqual(stats, {
+    studiedToday: false, currentStreak: 2, longestStreak: 4, totalDays: 10,
+    thisWeekCount: 3, weeklyGoal: 7, last7DaysCount: 4, last30DaysCount: 6,
+    skillCounts30d: { listening: 0, reading: 3, writing: 1, speaking: 0, vocab: 0 },
+  });
+  assert.deepEqual(neglectedSkills.slice(0, 2).map((skill) => skill.id).sort(), ["speaking", "vocab"]);
+  assert.deepEqual(neglectedSkills.map((skill) => skill.daysSince), [null, null, 35, 4]);
+  assert.deepEqual(neglectedSkills.slice(2), [
+    { id: "listening", label: "Listening", daysSince: 35 },
+    { id: "writing", label: "Writing", daysSince: 4 },
+  ]);
+  const monday = computeIeltsStats(logs, "2026-11-30", 0);
+  assert.equal(monday.thisWeekCount, 0);
+  assert.equal(monday.currentStreak, 0);
+  assert.equal(monday.weeklyGoal, 1);
+  const first = computeIeltsStats({ "2026-11-28": { ielts: { skills: [] } } }, "2026-11-28");
+  assert.equal(first.studiedToday, true);
+  assert.equal(first.currentStreak, 1);
+  assert.equal(first.weeklyGoal, 5);
+  assert.deepEqual(first.neglectedSkills, []);
+  const grid = getIeltsMonthGrid(logs, "2026-11");
+  assert.equal(grid.year, 2026);
+  assert.equal(grid.studiedCount, 5);
+  assert.equal(grid.cells.length, 42);
+  assert.deepEqual(grid.cells.slice(0, 6), Array(6).fill(null));
+  assert.deepEqual(grid.cells[6], { dateKey: "2026-11-01", dayNumber: 1, ielts: null });
+  assert.deepEqual(grid.cells[32], { dateKey: "2026-11-27", dayNumber: 27, ielts: logs["2026-11-27"].ielts });
+  assert.deepEqual(grid.cells.slice(36), Array(6).fill(null));
+});
+
+test("IELTS skill inference recognizes Vietnamese and English study titles", () => {
+  for (const [skill, examples] of Object.entries({
+    listening: ["Listening", "NGHE"], reading: ["reading", "doc", "ĐỌC"],
+    writing: ["writing", "Task 1", "TASK 2", "viet", "Viết"],
+    speaking: ["speaking", "noi", "NÓI"], vocab: ["vocab", "tu vung", "Từ vựng"],
+  })) {
+    for (const example of examples) assert.equal(inferIeltsSkillFromText("IELTS · " + example), skill);
+  }
+  assert.equal(inferIeltsSkillFromText("IELTS Cambridge"), null);
+});
+
+test("IELTS focus marking uses recorded duration, tag and logical session end day", async () => {
+  const s = scenario();
+  const day = "2026-11-28";
+  await s.run("setTimerTag", "tag-english");
+  await s.run("startTimer", 25);
+  s.setTime(at(28, 12, 14));
+  await s.run("completeTimerEarly");
+  assert.equal(s.read().dailyLogs[day].ielts, null);
+  await s.run("startTimer", 25);
+  s.setTime(at(28, 12, 29));
+  await s.run("completeTimerEarly");
+  assert.deepEqual(s.read().dailyLogs[day].ielts, {
+    source: "auto", skills: [], note: "", loggedAt: new Date(at(28, 12, 29)).toISOString(),
+  });
+
+  const background = scenario(at(27, 23, 50));
+  await background.run("addTag", "IELTS Prep", "INT");
+  const tag = background.read().tags.find((item) => item.name === "IELTS Prep");
+  await background.run("setTimerTag", tag.id);
+  await background.run("startTimer", 15);
+  background.setTime(at(28, 8));
+  await background.run("sync");
+  assert.equal(background.read().dailyLogs["2026-11-27"].ielts.source, "auto");
+  assert.equal(background.read().dailyLogs[day].ielts, null);
+  await background.run("setTimerTag", "tag-math");
+  await background.run("startTimer", 15);
+  background.setTime(at(28, 9));
+  await background.run("sync");
+  assert.equal(background.read().dailyLogs[day].ielts, null);
+});
+
+test("new IELTS exams mark their day and add skills without replacing a manual mark", async () => {
+  const s = scenario();
+  const day = "2026-11-25";
+  const draft = { subject: "iELTs", title: "Reading", dateKey: day, score: 7, maxScore: 9, mistakeNote: "" };
+  const exam = await s.run("saveExamLog", null, draft);
+  assert.deepEqual(s.read().dailyLogs[day].ielts, {
+    source: "auto", skills: ["reading"], note: "Reading", loggedAt: new Date(at(28)).toISOString(),
+  });
+  await s.run("saveIeltsLog", day, { skills: ["listening"], note: "Ôn Cambridge" });
+  const manual = s.read().dailyLogs[day].ielts;
+  s.setTime(at(28, 13));
+  await s.run("saveExamLog", exam.id, { ...draft, title: "Task 1" });
+  assert.deepEqual(s.read().dailyLogs[day].ielts, manual);
+  for (let i = 0; i < 2; i++) await s.run("saveExamLog", null, { ...draft, title: "Task 2" });
+  assert.deepEqual(s.read().dailyLogs[day].ielts, { ...manual, skills: ["listening", "writing"] });
+});
+
+test("IELTS history, snapshots, settings and legacy backups retain the correct fields", async () => {
+  const s = scenario();
+  const day = "2026-11-28";
+  await s.run("saveIeltsLog", day, { skills: ["reading", "writing"], note: "Cambridge" });
+  await s.run("updateSettings", { ieltsWeeklyGoal: 7, ieltsTargetBand: 8.5, ieltsExamDate: "2027-01-16" });
+  const state = s.read();
+  const entries = buildHistoryTimeline(state);
+  const [entry] = entries.filter((item) => item.id === "ielts-" + day);
+  assert.ok(entry);
+  assert.deepEqual([entry.category, entry.typeLabel, entry.tone, entry.title, entry.detail, entry.metricLabel,
+    entry.metricTitle, entry.dateKey, entry.timestamp, entry.navTab, entry.navSubTab], [
+    "daily", "Học IELTS", "sky", "IELTS · Reading, Writing", "Cambridge", "2 kỹ năng",
+    "Kỹ năng", day, state.dailyLogs[day].ielts.loggedAt, "train", "ielts",
+  ]);
+  assert.deepEqual(buildDailySnapshots(state, entries).find((item) => item.dateKey === day).ielts, state.dailyLogs[day].ielts);
+  const restored = parseBackup(JSON.stringify(state), day);
+  assert.deepEqual(restored.dailyLogs[day].ielts, state.dailyLogs[day].ielts);
+  assert.deepEqual([restored.settings.ieltsWeeklyGoal, restored.settings.ieltsTargetBand, restored.settings.ieltsExamDate],
+    [7, 8.5, "2027-01-16"]);
+  for (const invalid of [{ ieltsWeeklyGoal: 8 }, { ieltsTargetBand: 7.25 }, { ieltsExamDate: "2027-02-30" }]) {
+    assert.equal((await s.run("updateSettings", invalid)).ok, false);
+    assert.throws(() => parseBackup(JSON.stringify({ ...state, settings: { ...state.settings, ...invalid } }), day));
+  }
+  delete state.dailyLogs[day].ielts.source;
+  assert.equal(parseBackup(JSON.stringify(state), day).dailyLogs[day].ielts.source, "manual");
+  delete state.dailyLogs[day].ielts;
+  delete state.settings.ieltsWeeklyGoal;
+  delete state.settings.ieltsTargetBand;
+  delete state.settings.ieltsExamDate;
+  const legacy = parseBackup(JSON.stringify(state), day);
+  assert.equal(legacy.dailyLogs[day].ielts, null);
+  assert.deepEqual([legacy.settings.ieltsWeeklyGoal, legacy.settings.ieltsTargetBand, legacy.settings.ieltsExamDate],
+    [5, 6.5, null]);
+});
+
 test("locking exactly three commitments is atomic and failed commitments require a reason", async () => {
   const s = scenario();
   const day = "2026-11-28";
@@ -1581,11 +1740,67 @@ test("SePay normalizes amounts, dates and categories and sorts from oldest to ne
       dateKey: "2026-12-01", title: "Giao dịch SePay", category: "other",
     },
     {
-      externalId: "10", type: "expense", amount: 36, accumulatedBalance: 0,
+      externalId: "10", type: "expense", amount: 36, accumulatedBalance: null,
       dateKey: "2026-12-01", title: "Vietcombank", category: "other",
     },
   ]);
+  assert.deepEqual(normalizeSePayPayload([
+    { id: "1", amount_in: "100000.00", accumulated: "100000.00", transaction_date: "2026-12-01 08:00:00" },
+    { id: "2", amount_out: "100000.00", accumulated: "-8.00", transaction_date: "2026-12-01 09:00:00" },
+  ]).map((item) => item.accumulatedBalance), [100000, 0]);
   assert.deepEqual(normalizeSePayPayload({ transactions: {} }), []);
+});
+
+test("normalizeSePayPayload strips MB Bank and system prefixes while preserving fallback text", () => {
+  const cases = [
+    ["QAARHN0116 APPMB11 O5CH7L8OG45G Minh dung Zalopay", "Minh dung Zalopay"],
+    ["QAARHN0116 APPMB11 NGUYEN HUY PHAN thanh toan", "NGUYEN HUY PHAN thanh toan"],
+    ["Qaarhn0116 APPMB11 O5CH7L8OG45G Minh dung Zalopay", "Minh dung Zalopay"],
+    ["FT24335123456789 - Mua sach", "Mua sach"],
+    ["TRACE: 123456 Cafe", "123456 Cafe"],
+    ["QR123456: Tra sua", "Tra sua"],
+    ["MBVCB.123456.Cafe", "123456.Cafe"],
+    ["TRACE: -", "TRACE"],
+  ];
+  const payload = cases.map(([transaction_content], index) => ({
+    id: String(index + 1),
+    amount_out: "10000.00",
+    transaction_content,
+  }));
+  assert.deepEqual(
+    normalizeSePayPayload(payload, "2026-12-02").map((item) => item.title),
+    cases.map(([, expected]) => expected),
+  );
+});
+
+test("SePay sync ignores zero accumulated balances when bank reports all zeros", async () => {
+  const s = scenario(at(30, 18));
+  await s.run("setWalletBalances", { cash: 50000, bank: 1000000 });
+  const payload = {
+    transactions: [
+      {
+        id: "201",
+        amount_out: "205000.00",
+        accumulated: "0.00",
+        transaction_date: "2026-11-30 12:00:00",
+        transaction_content: "QAARHN0116 APPMB11 O5CH7L8OG45G Minh dung Zalopay",
+      },
+    ],
+  };
+  await s.run("syncBankTransactions", payload);
+  assert.deepEqual(s.read().walletBalances, { cash: 50000, bank: 795000 });
+  assert.equal(s.read().transactions[0].title, "Minh dung Zalopay");
+
+  // Re-syncing the same zero-accumulated payload keeps the calculated balance.
+  await s.run("syncBankTransactions", payload);
+  assert.deepEqual(s.read().walletBalances, { cash: 50000, bank: 795000 });
+
+  // When a batch includes a positive accumulated balance, a latest 0.00 balance is real.
+  await s.run("syncBankTransactions", [
+    { id: "202", amount_in: "5000.00", accumulated: "800000.00", transaction_date: "2026-11-30 13:00:00" },
+    { id: "203", amount_out: "800000.00", accumulated: "0.00", transaction_date: "2026-11-30 14:00:00" },
+  ]);
+  assert.deepEqual(s.read().walletBalances, { cash: 50000, bank: 0 });
 });
 
 test("SePay sync imports each external ID once and reconciles the latest balance on repeat", async () => {

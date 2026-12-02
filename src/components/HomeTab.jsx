@@ -24,6 +24,9 @@ export default function HomeTab({
   onOpenSchedule,
   onOpenTimetable,
   onOpenTrain,
+  onOpenIelts,
+  onSaveIeltsLog,
+  onDeleteIeltsLog,
   onStartSleep,
   onEndSleep,
   onAddTransaction,
@@ -91,6 +94,9 @@ export default function HomeTab({
         onEndSleep={onEndSleep}
         onAddTransaction={onAddTransaction}
         onOpenTrain={onOpenTrain}
+        onOpenIelts={onOpenIelts}
+        onSaveIeltsLog={onSaveIeltsLog}
+        onDeleteIeltsLog={onDeleteIeltsLog}
         schedulePlans={schedulePlans}
         deadlines={deadlines}
         recurringChores={recurringChores}

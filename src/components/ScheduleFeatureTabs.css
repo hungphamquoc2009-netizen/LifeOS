@@ -14,6 +14,9 @@
   --ux-shadow-strong: rgb(40 30 80 / 30%);
   --ux-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
   gap: 14px;
   padding: 20px 18px 18px;
   border-radius: 30px;
@@ -44,6 +47,15 @@
   --ux-study: #93c5fd;
   --ux-shadow-strong: rgb(0 0 0 / 72%);
   color-scheme: dark;
+}
+
+.u213 .u213-heading,
+.u213 .u213-tabs,
+.u213 .u213-preview,
+.u213 .u213-panel,
+.u213 .u213-section {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .u213 .u213-heading {
@@ -138,6 +150,7 @@
 
 .u213 .u213-preview {
   min-height: 180px;
+  overflow-x: clip;
   border-radius: 18px;
   background: var(--ux-surface);
   box-shadow:

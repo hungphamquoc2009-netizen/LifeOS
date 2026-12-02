@@ -8,6 +8,7 @@ import {
 } from "./dateUtils.js";
 import { FINANCE_CATEGORY_LABELS } from "./financeStats.js";
 import { TASK_REWARDS } from "./gameMath.js";
+import { IELTS_SKILLS } from "./ieltsStats.js";
 import { isDateKey, isRecurringFrequency } from "./scheduleUtils.js";
 import { BEDTIME_STEPS } from "./seedData.js";
 import { computeDailyDiscipline, computeDisciplineOverview } from "./discipline.js";
@@ -149,6 +150,7 @@ function makeEntry({
   dateKey,
   timeLabel = "",
   sortMs = 0,
+  timestamp,
   title,
   detailTitle = title,
   metricLabel = "",
@@ -178,6 +180,7 @@ function makeEntry({
     dateKey,
     timeLabel,
     sortMs,
+    ...(timestamp === undefined ? {} : { timestamp }),
     title,
     detailTitle,
     metricLabel,
@@ -221,6 +224,29 @@ export function buildHistoryTimeline(state = {}, { hideVault = false } = {}) {
 
   for (const [dateKey, log] of Object.entries(state.dailyLogs || {})) {
     if (!log || !isDateKey(dateKey)) continue;
+
+    if (log.ielts) {
+      const { skills, note, source, loggedAt } = log.ielts;
+      const labels = skills.map((id) => IELTS_SKILLS.find((skill) => skill.id === id)?.label);
+      const { timeLabel, sortMs } = parseTimeInfo(loggedAt, dateKey);
+      entries.push(makeEntry({
+        id: `ielts-${dateKey}`,
+        category: "daily",
+        typeLabel: "Học IELTS",
+        tone: "sky",
+        dateKey,
+        timestamp: loggedAt,
+        timeLabel,
+        sortMs,
+        title: labels.length ? `IELTS · ${labels.join(", ")}` : "Đã học IELTS",
+        detail: note || (source === "auto"
+          ? "Tự động ghi nhận từ phiên học/luyện đề" : "Đánh dấu hoàn thành"),
+        metricTitle: "Kỹ năng",
+        metricLabel: labels.length ? `${labels.length} kỹ năng` : "Đã học",
+        navTab: "train",
+        navSubTab: "ielts",
+      }));
+    }
 
     for (const item of log.abortedFocusSessions || []) {
       const { timeLabel, sortMs } = parseTimeInfo(item.abortedAt, dateKey);
@@ -1118,6 +1144,7 @@ export function buildDailySnapshots(
   for (const [dayKey, log] of Object.entries(state.dailyLogs || {})) {
     if (!log || !isDateKey(dayKey)) continue;
     const hasActivity =
+      Boolean(log.ielts) ||
       log.commitmentsLocked || log.commitments?.length > 0 ||
       log.abortedFocusSessions?.length > 0 || log.droppedTasks?.length > 0 ||
       (log.focusMinutes || 0) > 0 ||
@@ -1179,6 +1206,7 @@ export function buildDailySnapshots(
       return {
         dateKey,
         totalRecords: dayEntries.length,
+        ielts: log?.ielts ?? null,
         discipline: computeDailyDiscipline(disciplineState, dateKey, todayKey),
         abortCount: log?.abortedFocusSessions?.length || 0,
         focusMinutes: log?.focusMinutes || metrics.focusMinutes,

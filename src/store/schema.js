@@ -1,4 +1,5 @@
 import { migrateAwards } from "./migrateAwards.js";
+import { IELTS_SKILL_IDS } from "../utils/ieltsStats.js";
 import {
   createInitialState,
   createEmptyDailyLog,
@@ -20,6 +21,10 @@ export const nonBlankText = (v) => string(v) && Boolean(v.trim());
 export const isPositiveInteger = (v) => number(v) && v > 0;
 export const isBudgetPeriodDays = (v) => isPositiveInteger(v) && v <= 3650;
 export const isDailyFocusTarget = (v) => number(v) && v >= 15 && v <= 600;
+export const isIeltsWeeklyGoal = (v) => Number.isInteger(v) && v >= 1 && v <= 7;
+export const isIeltsTargetBand = (v) =>
+  typeof v === "number" && Number.isFinite(v) &&
+  v >= 4 && v <= 9 && Math.round(v * 2) === v * 2;
 export const isSleepCurfewHour = (v) => number(v) && v >= 20 && v <= 23;
 export const isReminderLeadMinutes = (v) => number(v) && v <= 120;
 export const isWaterGoal = isPositiveInteger;
@@ -317,6 +322,17 @@ function normalizeLog(value, key) {
       key + ".disciplineTargets",
     );
   log.workouts = normalizeEntries("workouts", log.workouts, key + ".workouts");
+  if (log.ielts !== null) {
+    requireValue(record(log.ielts), key + ".ielts");
+    log.ielts = { ...log.ielts };
+    if (!Object.hasOwn(log.ielts, "source")) log.ielts.source = "manual";
+    fields(log.ielts, {
+      skills: (items) => ids(items) && items.every((item) => IELTS_SKILL_IDS.includes(item)),
+      note: string,
+      source: oneOf("manual", "auto"),
+      loggedAt: timestamp,
+    }, key + ".ielts");
+  }
   requireValue(Array.isArray(log.commitments) && log.commitments.length <= 3, key + ".commitments");
   log.commitments = rows(log.commitments, {
     title: nonBlankText,
@@ -472,6 +488,9 @@ export function normalizeBackup(input, today, calendarDate = today) {
       soundEnabled: bool,
       strictMode: bool,
       dailyFocusTargetMinutes: isDailyFocusTarget,
+      ieltsWeeklyGoal: isIeltsWeeklyGoal,
+      ieltsTargetBand: isIeltsTargetBand,
+      ieltsExamDate: nullable(day),
       sleepCurfewHour: isSleepCurfewHour,
       notificationsEnabled: bool,
       reminderLeadMinutes: isReminderLeadMinutes,
