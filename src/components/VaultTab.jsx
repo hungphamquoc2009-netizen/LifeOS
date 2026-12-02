@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowLeftRight,
@@ -82,6 +82,9 @@ const QUICK_AMOUNT_DELTAS = [
 
 const SEPAY_SYNC_KEY_STORAGE = "lifeos_sepay_sync_key";
 const INVALID_SEPAY_SYNC_KEY = "Khóa đồng bộ SePay không đúng hoặc chưa nhập.";
+const AUTO_SYNC_COOLDOWN_MS = 60_000;
+// A request can outlive the tab instance if the user navigates away.
+let sepayRequestInFlight = false;
 
 function readSepaySyncKey() {
   try {
@@ -2041,8 +2044,18 @@ export default function VaultTab({
   const [syncKeyDraft, setSyncKeyDraft] = useState("");
   const [preserveFirstBankBalance, setPreserveFirstBankBalance] = useState(true);
   const copyTimerRef = useRef(null);
+  const syncInFlightRef = useRef(false);
+  const mountedRef = useRef(false);
+  const lastAutoAttemptRef = useRef(0);
+  const vaultAccessible = !vaultPinHash || vaultUnlocked;
 
-  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const walletBalances = state.walletBalances || { cash: 0, bank: 0 };
   const totalWalletBalance =
@@ -2058,10 +2071,12 @@ export default function VaultTab({
     setEditingSyncKey(false);
   };
 
-  const handleSyncSepay = async (key) => {
-    if (syncing) return;
+  const handleSyncSepay = useCallback(async (key, { auto = false } = {}) => {
+    if (!vaultAccessible || syncInFlightRef.current || sepayRequestInFlight) return;
+    syncInFlightRef.current = true;
+    sepayRequestInFlight = true;
     setSyncing(true);
-    setSyncError("");
+    if (!auto) setSyncError("");
     try {
       const response = await fetch("/api/sepay-sync", {
         method: "POST",
@@ -2075,30 +2090,58 @@ export default function VaultTab({
         } catch {
           // The form lets the user re-enter the key even if storage is unavailable.
         }
-        setHasSavedSyncKey(Boolean(readSepaySyncKey()));
-        setEditingSyncKey(true);
-        setSyncError(INVALID_SEPAY_SYNC_KEY);
+        if (mountedRef.current) {
+          setHasSavedSyncKey(Boolean(readSepaySyncKey()));
+          setEditingSyncKey(true);
+          setSyncError(INVALID_SEPAY_SYNC_KEY);
+        }
         return;
       }
       const httpOk =
         response.ok ?? (response.status >= 200 && response.status < 300);
       if (!httpOk || !data || data.error) {
-        setSyncError(
+        if (!auto && mountedRef.current) setSyncError(
           typeof data?.error === "string" && data.error
             ? data.error
             : `Đồng bộ SePay thất bại (HTTP ${response.status || 500}).`,
         );
         return;
       }
-      if (!(await onSyncBankTransactions?.(data, { preserveBankBalance }))) {
+      const options = auto ? { silentIfEmpty: true } : { preserveBankBalance };
+      const synced = await onSyncBankTransactions?.(data, options);
+      if (!synced && !auto && mountedRef.current) {
         setSyncError("Dữ liệu SePay trả về không hợp lệ.");
       }
     } catch (err) {
-      setSyncError(err?.message || "Không thể kết nối tới máy chủ SePay.");
+      if (!auto && mountedRef.current)
+        setSyncError(err?.message || "Không thể kết nối tới máy chủ SePay.");
     } finally {
-      setSyncing(false);
+      syncInFlightRef.current = false;
+      sepayRequestInFlight = false;
+      if (mountedRef.current) setSyncing(false);
     }
-  };
+  }, [onSyncBankTransactions, preserveBankBalance, vaultAccessible]);
+
+  const lastBankSyncAt = state.lastBankSyncAt;
+  useEffect(() => {
+    function tryAutoSync() {
+      if (
+        document.hidden || !vaultAccessible || !lastBankSyncAt ||
+        editingSyncKey || syncInFlightRef.current || sepayRequestInFlight ||
+        (typeof navigator !== "undefined" && navigator.onLine === false)
+      ) return;
+      const key = readSepaySyncKey();
+      const now = Date.now();
+      const lastSync = Math.max(Date.parse(lastBankSyncAt) || 0, lastAutoAttemptRef.current);
+      if (!key || now - lastSync < AUTO_SYNC_COOLDOWN_MS) return;
+      lastAutoAttemptRef.current = now;
+      void handleSyncSepay(key, { auto: true });
+    }
+
+    tryAutoSync();
+    document.addEventListener("visibilitychange", tryAutoSync);
+    return () => document.removeEventListener("visibilitychange", tryAutoSync);
+  }, [editingSyncKey, handleSyncSepay, lastBankSyncAt, vaultAccessible]);
 
   const startSepaySync = () => {
     const key = readSepaySyncKey();
@@ -2114,7 +2157,7 @@ export default function VaultTab({
   const saveSepaySyncKey = (event) => {
     event.preventDefault();
     const key = syncKeyDraft.trim();
-    if (!key || syncing) return;
+    if (!key || syncInFlightRef.current || sepayRequestInFlight) return;
     event.currentTarget.elements.namedItem("sepaySyncKey")?.blur();
     try {
       window.localStorage.setItem(SEPAY_SYNC_KEY_STORAGE, key);

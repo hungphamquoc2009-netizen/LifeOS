@@ -804,6 +804,7 @@ const handlers = {
     ctx.state.transactions = transactions.concat(newTransactions);
     ctx.state.syncedBankTxIds = syncedBankTxIds.concat(newExternalIds).slice(-MAX_RECENT_BANK_TX_IDS);
     ctx.state.lastBankSyncAt = ctx.iso;
+    if (options?.silentIfEmpty === true && newTransactions.length === 0) return;
     feedback(ctx, "Đã đồng bộ SePay: " + newTransactions.length + " giao dịch mới.", "success");
   },
   saveDebt(ctx, id, draft) {

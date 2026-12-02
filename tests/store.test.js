@@ -1938,6 +1938,25 @@ test("SePay sync imports each external ID once and reconciles the latest balance
   assert.equal(s.read().lastBankSyncAt, new Date(at(30, 20)).toISOString());
 });
 
+test("SePay silent sync updates timestamps and balances without feedback for duplicates", async () => {
+  const s = scenario(at(30, 18));
+  const transaction = { id: "silent-sync", amount_in: "100", accumulated: "400" };
+  const options = { silentIfEmpty: true };
+  const first = await s.run("syncBankTransactions", [transaction], options);
+  assert.equal(first.notices[0].message, "Đã đồng bộ SePay: 1 giao dịch mới.");
+  assert.equal(first.sound, "success");
+
+  s.setTime(at(30, 19));
+  const repeated = await s.run("syncBankTransactions", [
+    { ...transaction, accumulated: "500" },
+  ], options);
+  assert.deepEqual(repeated.notices, []);
+  assert.equal(repeated.sound, undefined);
+  assert.equal(s.read().lastBankSyncAt, new Date(at(30, 19)).toISOString());
+  assert.equal(s.read().walletBalances.bank, 500);
+  assert.equal(s.read().transactions.length, 1);
+});
+
 test("SePay prevents duplicate imports after cache eviction, deletion and backup restore", async () => {
   const old = { id: "1", amount_in: "10.00" };
   const entries = Array.from({ length: 502 }, (_, index) => ({

@@ -4249,6 +4249,87 @@ test("App imports ?import_tx URL on launch and popstate, strips query, and enfor
   }
 });
 
+async function openVaultWithSavedSepayKey({ ageMs = 61_000, pinHash = null } = {}) {
+  const state = saved();
+  await unmountApp();
+  state.settings.vaultPinHash = pinHash;
+  state.lastBankSyncAt = ageMs === null
+    ? null : new Date(Date.now() - ageMs).toISOString();
+  await transact({
+    lock: exclusive,
+    clock: Date.now,
+    reduce: transition,
+    command: { id: "sepay-auto-setup", type: "importData", args: [state] },
+  });
+  localStorage.setItem("lifeos_sepay_sync_key", "saved-sync-key");
+  await renderApp();
+  await click([...container.querySelectorAll("nav button")].find((button) =>
+    button.textContent.includes("Ví & Kho"),
+  ));
+}
+
+test("VaultTab auto-syncs stale SePay data once in StrictMode", async () => {
+  const requests = [];
+  let finishSync;
+  vi.mocked(fetch).mockImplementation((url, options) => {
+    if (url !== "/api/sepay-sync") return Promise.reject(new Error("Offline"));
+    requests.push(options);
+    return new Promise((resolve) => { finishSync = resolve; });
+  });
+  await openVaultWithSavedSepayKey();
+  await act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(requests).toEqual([{
+    method: "POST",
+    headers: { "x-lifeos-sync-key": "saved-sync-key" },
+  }]);
+  expect(container.querySelector('section[aria-labelledby="wallet-balances-heading"]').textContent)
+    .toContain("Đang đồng bộ...");
+  await act(() => finishSync({
+    ok: true,
+    json: async () => ({ transactions: [
+      { id: "auto-income", amount_in: "25000", accumulated: "75000" },
+    ] }),
+  }));
+  await waitUntil(() => saved().walletBalances.bank === 75000);
+  expect(saved().walletBalances.bank).toBe(75000);
+  expect(saved().transactions).toEqual([expect.objectContaining({ amount: 25000, account: "bank" })]);
+  expect(requests).toHaveLength(1);
+});
+
+test("VaultTab cooldown allows manual SePay sync and auto-syncs on a later visibility return", async () => {
+  const requests = [];
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    if (url !== "/api/sepay-sync") throw new Error("Offline");
+    requests.push(url);
+    return { ok: true, json: async () => ({ transactions: [] }) };
+  });
+  await openVaultWithSavedSepayKey({ ageMs: 10_000 });
+  expect(requests).toHaveLength(0);
+  const syncButton = [...container.querySelectorAll("button")].find((button) =>
+    button.textContent.trim() === "Đồng bộ SePay",
+  );
+  await click(syncButton);
+  expect(requests).toHaveLength(1);
+  await waitUntil(() => container.textContent.includes("Đã đồng bộ SePay: 0 giao dịch mới."));
+  expect(container.textContent).toContain("Đã đồng bộ SePay: 0 giao dịch mới.");
+
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(saved().lastBankSyncAt) + 60_000);
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  });
+  expect(requests).toHaveLength(2);
+});
+
+test.each(["PIN locked", "never synced"])("VaultTab skips automatic SePay sync when %s", async (condition) => {
+  const fetchSpy = vi.mocked(fetch);
+  await openVaultWithSavedSepayKey(condition === "PIN locked"
+    ? { pinHash: await hashVaultPin("2468") }
+    : { ageMs: null });
+  await act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(fetchSpy.mock.calls.filter(([url]) => url === "/api/sepay-sync")).toHaveLength(0);
+});
+
 test("VaultTab prompts for a SePay key, retries authorization and syncs through the store", async () => {
   const navVault = [...container.querySelectorAll("nav button")].find((b) =>
     b.textContent.includes("Ví & Kho"),
