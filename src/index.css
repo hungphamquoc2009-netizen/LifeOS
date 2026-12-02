@@ -4,18 +4,26 @@
 
 @layer base {
   :root {
-    --life-bg: #f4f4f5;
-    --life-ink: #18181b;
-    --life-progress-track: #e4e4e7;
-    --life-progress-fill: #6a57f2;
+    --life-bg: #f4f4f7;
+    --life-surface: #ffffff;
+    --life-surface-2: #f1f2f6;
+    --life-border: rgb(24 24 27 / 8%);
+    --life-ink: #16161a;
+    --life-muted: #52525b;
+    --life-progress-track: #e4e4ec;
+    --life-progress-fill: #635bff;
   }
 
   :root.dark,
   :root[data-theme="dark"] {
     --life-bg: #09090b;
+    --life-surface: #141418;
+    --life-surface-2: #1e1e24;
+    --life-border: rgb(255 255 255 / 9%);
     --life-ink: #fafafa;
+    --life-muted: #a1a1aa;
     --life-progress-track: #27272a;
-    --life-progress-fill: #c4b5fd;
+    --life-progress-fill: #a78bfa;
   }
 
   html,
@@ -133,8 +141,8 @@
   touch-action: pan-y;
 }
 button[aria-pressed="true"] {
-  outline: 2px solid currentColor;
-  outline-offset: -3px;
+  outline: 1.5px solid color-mix(in srgb, currentColor 32%, transparent);
+  outline-offset: -2px;
 }
 :focus-visible {
   outline: 3px solid #93c5fd !important;

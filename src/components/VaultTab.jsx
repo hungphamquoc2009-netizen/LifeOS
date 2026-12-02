@@ -563,6 +563,32 @@ function TransactionModal({ initialTransaction, todayKey, onSave, onClose }) {
   );
 }
 
+function parseBalanceInput(rawValue) {
+  if (typeof rawValue !== "string") return null;
+  const text = rawValue.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!text) return null;
+  const match =
+    /^(\d+(?:[.,]\d+)*)\s*(k|tr(?:iệu|ieu)?|vn[dđ]|đ|₫)?$/u.exec(text);
+  if (!match) return null;
+  const [, numberText, unit = ""] = match;
+  const multiplier = unit === "k" ? 1000 : unit.startsWith("tr") ? 1000000 : 1;
+  let numeric;
+  if (multiplier > 1) {
+    const decimalMatch = /^(\d+)(?:[.,](\d+))?$/.exec(numberText);
+    if (!decimalMatch) return null;
+    const suffixDigits = multiplier === 1000 ? 3 : 6;
+    const decimals = (decimalMatch[2] || "").replace(/0+$/, "");
+    if (decimals.length > suffixDigits) return null;
+    numeric = Number(decimalMatch[1] + decimals.padEnd(suffixDigits, "0"));
+  } else {
+    if (!/^(?:\d+|\d{1,3}([.,])\d{3}(?:\1\d{3})*)$/.test(numberText)) {
+      return null;
+    }
+    numeric = Number(numberText.replace(/[.,]/g, ""));
+  }
+  return Number.isSafeInteger(numeric) && numeric >= 0 ? numeric : null;
+}
+
 function BalanceModal({ initialBalances, onSave, onClose }) {
   const [bank, setBank] = useState(String(initialBalances?.bank ?? 0));
   const [cash, setCash] = useState(String(initialBalances?.cash ?? 0));
@@ -571,14 +597,9 @@ function BalanceModal({ initialBalances, onSave, onClose }) {
 
   const submit = async (event) => {
     event.preventDefault();
-    const nextBank = Number(bank);
-    const nextCash = Number(cash);
-    if (
-      !Number.isSafeInteger(nextBank) ||
-      nextBank < 0 ||
-      !Number.isSafeInteger(nextCash) ||
-      nextCash < 0
-    ) {
+    const nextBank = parseBalanceInput(bank);
+    const nextCash = parseBalanceInput(cash);
+    if (nextBank === null || nextCash === null) {
       setError("Nhập số dư nguyên không âm cho cả hai ví.");
       return;
     }
@@ -611,9 +632,8 @@ function BalanceModal({ initialBalances, onSave, onClose }) {
               Tài khoản ngân hàng (VNĐ)
               <input
                 className={`${inputStyle} font-mono`}
-                type="number"
-                min="0"
-                step="1"
+                type="text"
+                inputMode="text"
                 name="bank"
                 value={bank}
                 onChange={(e) => {
@@ -628,9 +648,8 @@ function BalanceModal({ initialBalances, onSave, onClose }) {
               Tiền mặt (VNĐ)
               <input
                 className={`${inputStyle} font-mono`}
-                type="number"
-                min="0"
-                step="1"
+                type="text"
+                inputMode="text"
                 name="cash"
                 value={cash}
                 onChange={(e) => {
@@ -640,6 +659,10 @@ function BalanceModal({ initialBalances, onSave, onClose }) {
                 required
               />
             </label>
+
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Hỗ trợ nhập nhanh như 43k, 1.5tr hoặc số VNĐ đầy đủ.
+            </p>
 
             {error && (
               <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">
@@ -2016,6 +2039,7 @@ export default function VaultTab({
   const [hasSavedSyncKey, setHasSavedSyncKey] = useState(() => Boolean(readSepaySyncKey()));
   const [editingSyncKey, setEditingSyncKey] = useState(false);
   const [syncKeyDraft, setSyncKeyDraft] = useState("");
+  const [preserveFirstBankBalance, setPreserveFirstBankBalance] = useState(true);
   const copyTimerRef = useRef(null);
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
@@ -2023,6 +2047,16 @@ export default function VaultTab({
   const walletBalances = state.walletBalances || { cash: 0, bank: 0 };
   const totalWalletBalance =
     (walletBalances.bank || 0) + (walletBalances.cash || 0);
+  const canPreserveInitialBalance =
+    !state.lastBankSyncAt && walletBalances.bank > 0;
+  const preserveBankBalance =
+    canPreserveInitialBalance && preserveFirstBankBalance;
+
+  const cancelSyncKeyEdit = () => {
+    setSyncKeyDraft("");
+    setSyncError("");
+    setEditingSyncKey(false);
+  };
 
   const handleSyncSepay = async (key) => {
     if (syncing) return;
@@ -2056,7 +2090,7 @@ export default function VaultTab({
         );
         return;
       }
-      if (!(await onSyncBankTransactions?.(data))) {
+      if (!(await onSyncBankTransactions?.(data, { preserveBankBalance }))) {
         setSyncError("Dữ liệu SePay trả về không hợp lệ.");
       }
     } catch (err) {
@@ -2297,9 +2331,13 @@ export default function VaultTab({
                   disabled={syncing}
                   aria-expanded={editingSyncKey}
                   onClick={() => {
-                    setSyncError("");
-                    setSyncKeyDraft("");
-                    setEditingSyncKey(!editingSyncKey);
+                    if (editingSyncKey) {
+                      cancelSyncKeyEdit();
+                    } else {
+                      setSyncError("");
+                      setSyncKeyDraft("");
+                      setEditingSyncKey(true);
+                    }
                   }}
                   className="font-semibold text-violet-700 underline underline-offset-2 disabled:opacity-60 dark:text-violet-300"
                 >
@@ -2318,6 +2356,18 @@ export default function VaultTab({
             </p>
           </div>
         </div>
+
+        {canPreserveInitialBalance && (
+          <label className="flex min-w-0 cursor-pointer items-center gap-2 text-[11px] u213-muted">
+            <NeonCheckbox
+              checked={preserveFirstBankBalance}
+              onChange={setPreserveFirstBankBalance}
+            />
+            <span className="min-w-0">
+              Giữ mốc số dư hiện tại khi kéo lịch sử lần đầu
+            </span>
+          </label>
+        )}
 
         {editingSyncKey && (
           <form onSubmit={saveSepaySyncKey} className="flex flex-wrap items-center gap-2">
@@ -2340,6 +2390,14 @@ export default function VaultTab({
               className="u213-control min-h-11 shrink-0 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-60"
             >
               Lưu &amp; Đồng bộ
+            </button>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={cancelSyncKeyEdit}
+              className="u213-control min-h-11 shrink-0 rounded-xl px-2.5 text-xs font-semibold disabled:opacity-60"
+            >
+              Hủy
             </button>
           </form>
         )}

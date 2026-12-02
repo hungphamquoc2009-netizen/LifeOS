@@ -4,7 +4,7 @@ import { CalendarPlus, ChevronDown, NotebookPen, Plus, Trash2 } from "lucide-rea
 const button =
   "inline-flex min-h-10 shrink-0 items-center justify-center gap-1 rounded-xl border border-zinc-300 px-2.5 text-xs font-semibold text-zinc-800 hover:border-sky-500/60 disabled:opacity-40 dark:border-[#3f3f46] dark:text-zinc-200 dark:hover:border-sky-400/60";
 const card =
-  "rounded-3xl border border-zinc-200 bg-white px-3.5 dark:border-[#27272A] dark:bg-[#18181B]";
+  "rounded-3xl border border-zinc-200 bg-white px-3.5 shadow-sm dark:border-white/10 dark:bg-[#141418]";
 
 export function QuickNotesCard({
   notes,

@@ -4295,6 +4295,16 @@ test("VaultTab prompts for a SePay key, retries authorization and syncs through 
   expect(keyInput().type).toBe("password");
   expect(keyInput().autofocus).toBe(false);
   expect(saveKeyButton().disabled).toBe(true);
+  const cancelKeyButton = () =>
+    [...balanceSection().querySelectorAll("form button[type='button']")].find(
+      (b) => b.textContent.trim() === "Hủy",
+    );
+  expect(cancelKeyButton()).toBeDefined();
+  await click(cancelKeyButton());
+  expect(keyInput()).toBeNull();
+  expect(sepayRequests(fetchSpy)).toHaveLength(0);
+
+  await click(syncButton());
   const blurInput = vi.spyOn(keyInput(), "blur");
   await setInput(keyInput(), "wrong-key");
   await click(saveKeyButton());
@@ -4429,6 +4439,12 @@ test("Home quick IELTS tick, Rèn luyện -> IELTS calendar/goal, and Lịch s�
     [...container.querySelectorAll("nav button")].find(
       (b) => b.textContent.trim() === label,
     );
+  const energyPill = () =>
+    [
+      ...container.querySelectorAll(
+        'section[aria-labelledby="greeting-name"] button',
+      ),
+    ].find((b) => b.getAttribute("aria-controls") === "home-energy-panel");
   const ieltsPill = () =>
     [
       ...container.querySelectorAll(
@@ -4437,8 +4453,25 @@ test("Home quick IELTS tick, Rèn luyện -> IELTS calendar/goal, and Lịch s�
     ].find((b) => b.getAttribute("aria-controls") === "home-ielts-panel");
   const homePanel = () => container.querySelector("#home-ielts-panel");
 
+  // Opening Energy then Tick IELTS automatically closes Energy (and vice versa)
+  await click(energyPill());
+  expect(energyPill().getAttribute("aria-expanded")).toBe("true");
+  expect(container.querySelector("#home-energy-panel")).not.toBeNull();
+
   expect(ieltsPill().textContent).toContain("Tick IELTS");
   await click(ieltsPill());
+  expect(energyPill().getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector("#home-energy-panel")).toBeNull();
+  expect(ieltsPill().getAttribute("aria-expanded")).toBe("true");
+  expect(homePanel()).not.toBeNull();
+
+  await click(energyPill());
+  expect(energyPill().getAttribute("aria-expanded")).toBe("true");
+  expect(ieltsPill().getAttribute("aria-expanded")).toBe("false");
+  expect(homePanel()).toBeNull();
+
+  await click(ieltsPill());
+  expect(container.querySelector("#home-energy-panel")).toBeNull();
   expect(homePanel()).not.toBeNull();
 
   const homeSkill = (label) =>
@@ -4586,4 +4619,112 @@ test("Home quick IELTS tick, Rèn luyện -> IELTS calendar/goal, and Lịch s�
   expect(dailySection.textContent).toContain("IELTS (2)");
   expect(dailySection.textContent).toContain("Hôm qua · 01/12");
   expect(dailySection.textContent).toContain("IELTS (1)");
+});
+
+test("BalanceModal parses shorthand amounts like 43k and preserves initial bank balance on first SePay sync", async () => {
+  const navVault = [...container.querySelectorAll("nav button")].find((b) =>
+    b.textContent.includes("Ví & Kho"),
+  );
+  const balanceSection = () =>
+    container.querySelector('section[aria-labelledby="wallet-balances-heading"]');
+  const button = (label) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === label,
+    );
+
+  await click(navVault);
+  await click(button("Cập nhật số dư"));
+  const dialog = container.querySelector('dialog[open][aria-label="Cập nhật số dư ví"]');
+  expect(dialog.textContent).toContain(
+    "Hỗ trợ nhập nhanh như 43k, 1.5tr hoặc số VNĐ đầy đủ.",
+  );
+  const bankInput = dialog.querySelector('input[name="bank"]');
+  const cashInput = dialog.querySelector('input[name="cash"]');
+  expect(bankInput.type).toBe("text");
+  expect(cashInput.type).toBe("text");
+
+  await setInput(bankInput, "43k");
+  await setInput(cashInput, "1.5tr");
+  await click(
+    [...dialog.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Lưu số dư",
+    ),
+  );
+  await waitUntil(() => saved().walletBalances.bank === 43000);
+  expect(saved().walletBalances).toEqual({ bank: 43000, cash: 1500000 });
+  expect(balanceSection().textContent).toContain("43.000₫");
+
+  const preserveCheckbox = balanceSection().querySelector('input[type="checkbox"]');
+  expect(preserveCheckbox).not.toBeNull();
+  expect(preserveCheckbox.checked).toBe(true);
+  expect(balanceSection().textContent).toContain(
+    "Giữ mốc số dư hiện tại khi kéo lịch sử lần đầu",
+  );
+
+  const syncRequests = [];
+  let syncCall = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+    if (url !== "/api/sepay-sync") throw new Error("Offline");
+    syncRequests.push(options);
+    syncCall += 1;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        transactions:
+          syncCall === 1
+            ? [
+                {
+                  id: "old-1",
+                  amount_out: "20000.00",
+                  accumulated: "0.00",
+                  transaction_date: "2026-11-30 09:00:00",
+                  transaction_content: "An sang",
+                },
+              ]
+            : [
+                {
+                  id: "old-1",
+                  amount_out: "20000.00",
+                  accumulated: "0.00",
+                  transaction_date: "2026-11-30 09:00:00",
+                  transaction_content: "An sang",
+                },
+                {
+                  id: "new-2",
+                  amount_out: "15000.00",
+                  accumulated: "0.00",
+                  transaction_date: "2026-11-30 12:00:00",
+                  transaction_content: "Tra da",
+                },
+              ],
+      }),
+    };
+  });
+
+  await click(
+    [...balanceSection().querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Đồng bộ SePay"),
+    ),
+  );
+  await setInput(
+    balanceSection().querySelector('input[placeholder="Nhập khóa SEPAY_SYNC_KEY"]'),
+    "test-key-1",
+  );
+  await click(balanceSection().querySelector('form button[type="submit"]'));
+  await waitUntil(() => Boolean(saved().lastBankSyncAt));
+
+  expect(syncRequests).toHaveLength(1);
+  expect(saved().walletBalances.bank).toBe(43000);
+  expect(saved().transactions).toHaveLength(1);
+  expect(balanceSection().querySelector('input[type="checkbox"]')).toBeNull();
+
+  // Second sync disables balance preservation automatically and deducts new expense
+  await click(
+    [...balanceSection().querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Đồng bộ SePay"),
+    ),
+  );
+  await waitUntil(() => saved().transactions.length === 2);
+  expect(saved().walletBalances.bank).toBe(28000);
 });

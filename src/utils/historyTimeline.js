@@ -227,8 +227,11 @@ export function buildHistoryTimeline(state = {}, { hideVault = false } = {}) {
 
     if (log.ielts) {
       const { skills, note, source, loggedAt } = log.ielts;
-      const labels = skills.map((id) => IELTS_SKILLS.find((skill) => skill.id === id)?.label);
-      const { timeLabel, sortMs } = parseTimeInfo(loggedAt, dateKey);
+      const labels = skills
+        .map((id) => IELTS_SKILLS.find((skill) => skill.id === id)?.label)
+        .filter(Boolean);
+      const info = parseTimeInfo(loggedAt, dateKey);
+      const { timeLabel, sortMs } = info;
       entries.push(makeEntry({
         id: `ielts-${dateKey}`,
         category: "daily",
@@ -241,6 +244,19 @@ export function buildHistoryTimeline(state = {}, { hideVault = false } = {}) {
         title: labels.length ? `IELTS · ${labels.join(", ")}` : "Đã học IELTS",
         detail: note || (source === "auto"
           ? "Tự động ghi nhận từ phiên học/luyện đề" : "Đánh dấu hoàn thành"),
+        noteText: note,
+        notes: note ? [{ label: "Ghi chú buổi học", text: note }] : [],
+        metaItems: [
+          {
+            label: "Kỹ năng đã ôn",
+            value: labels.length ? labels.join(", ") : "Chưa chọn cụ thể",
+          },
+          {
+            label: "Nguồn ghi nhận",
+            value: source === "auto" ? "Tự động" : "Thủ công",
+          },
+          timeItem("Ghi nhận lúc", info, dateKey),
+        ],
         metricTitle: "Kỹ năng",
         metricLabel: labels.length ? `${labels.length} kỹ năng` : "Đã học",
         navTab: "train",

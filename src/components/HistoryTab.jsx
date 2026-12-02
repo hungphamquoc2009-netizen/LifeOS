@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   Activity,
   ArrowUpDown,
@@ -105,6 +105,8 @@ export default function HistoryTab({
   vaultLocked = false,
   onNavigate,
 }) {
+  const historyContentId = useId();
+  const [historyExpanded, setHistoryExpanded] = useState(true);
   const [category, setCategory] = useState("all");
   const [rangeDays, setRangeDays] = useState("all");
   const [specificDate, setSpecificDate] = useState("");
@@ -971,60 +973,74 @@ export default function HistoryTab({
 
   return (
     <div className="px-4 pb-6 pt-4">
-      <ScheduleFeatureTabs
-        key={subTabRequest.count}
-        initialTabKey={subTabRequest.key}
-        tabListLabel="Chế độ xem Lịch sử"
-        heading={
-          <div className="flex w-full flex-col items-center gap-1.5">
-            <h1 className="u213-title">Lịch sử</h1>
-            <p className="text-xs font-medium u213-muted">
-              {allEntries.length} bản ghi · {summary.activeDays} ngày hoạt động
-            </p>
-            {vaultLocked && (
-              <div
-                role="region"
-                aria-label="Ví và Kho đang khóa PIN"
-                className="mt-1 flex w-full items-center justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-900 dark:text-amber-200"
-              >
-                <p className="flex min-w-0 items-center gap-1.5 font-medium leading-snug">
-                  <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    Ví &amp; Kho đang khóa PIN — giao dịch, vay mượn và ghi chú riêng đang được ẩn.
-                  </span>
-                </p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate?.("vault")}
-                  className="inline-flex min-h-8 shrink-0 items-center rounded-xl border border-amber-500/45 bg-white px-2.5 text-xs font-bold text-amber-900 hover:bg-amber-50 dark:bg-zinc-900 dark:text-amber-200"
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h1 className="text-xl font-extrabold text-zinc-900 dark:text-zinc-100">Lịch sử</h1>
+        <button
+          type="button"
+          aria-expanded={historyExpanded}
+          aria-controls={historyContentId}
+          onClick={() => setHistoryExpanded((expanded) => !expanded)}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-zinc-300 px-3 text-sm font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          {historyExpanded ? "Thu gọn lịch sử" : "Mở rộng lịch sử"}
+          <ChevronDown aria-hidden="true" className={`h-4 w-4 ${historyExpanded ? "rotate-180" : ""}`} />
+        </button>
+      </div>
+      <div id={historyContentId} hidden={!historyExpanded}>
+        <ScheduleFeatureTabs
+          key={subTabRequest.count}
+          initialTabKey={subTabRequest.key}
+          tabListLabel="Chế độ xem Lịch sử"
+          heading={
+            <div className="flex w-full flex-col items-center gap-1.5">
+              <p className="text-xs font-medium u213-muted">
+                {allEntries.length} bản ghi · {summary.activeDays} ngày hoạt động
+              </p>
+              {vaultLocked && (
+                <div
+                  role="region"
+                  aria-label="Ví và Kho đang khóa PIN"
+                  className="mt-1 flex w-full items-center justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-900 dark:text-amber-200"
                 >
-                  Mở Ví &amp; Kho
-                </button>
-              </div>
-            )}
-          </div>
-        }
-        tabs={[
-          {
-            key: "timeline",
-            label: "Nhật ký",
-            icon: History,
-            content: timelineContent,
-          },
-          {
-            key: "daily",
-            label: "Theo ngày",
-            icon: CalendarDays,
-            content: dailyContent,
-          },
-          {
-            key: "overview",
-            label: "Tổng hợp",
-            icon: BarChart3,
-            content: overviewContent,
-          },
-        ]}
-      />
+                  <p className="flex min-w-0 items-center gap-1.5 font-medium leading-snug">
+                    <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Ví &amp; Kho đang khóa PIN — giao dịch, vay mượn và ghi chú riêng đang được ẩn.
+                    </span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.("vault")}
+                    className="inline-flex min-h-8 shrink-0 items-center rounded-xl border border-amber-500/45 bg-white px-2.5 text-xs font-bold text-amber-900 hover:bg-amber-50 dark:bg-zinc-900 dark:text-amber-200"
+                  >
+                    Mở Ví &amp; Kho
+                  </button>
+                </div>
+              )}
+            </div>
+          }
+          tabs={[
+            {
+              key: "timeline",
+              label: "Nhật ký",
+              icon: History,
+              content: timelineContent,
+            },
+            {
+              key: "daily",
+              label: "Theo ngày",
+              icon: CalendarDays,
+              content: dailyContent,
+            },
+            {
+              key: "overview",
+              label: "Tổng hợp",
+              icon: BarChart3,
+              content: overviewContent,
+            },
+          ]}
+        />
+      </div>
       {selectedEntry && (
         <HistoryEntryDetail
           entry={selectedEntry}

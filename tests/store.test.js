@@ -208,6 +208,13 @@ test("IELTS skill inference recognizes Vietnamese and English study titles", () 
     for (const example of examples) assert.equal(inferIeltsSkillFromText("IELTS · " + example), skill);
   }
   assert.equal(inferIeltsSkillFromText("IELTS Cambridge"), null);
+  assert.equal(inferIeltsSkillFromText("IELTS Document Hanoi"), null);
+  assert.equal(inferIeltsSkillFromText("IELTS Đọc hiểu"), "reading");
+  assert.equal(inferIeltsSkillFromText("Cam 18 Reading"), "reading");
+  assert.equal(inferIeltsSkillFromText("Writing Task 1"), "writing");
+  assert.equal(inferIeltsSkillFromText("Speaking Part 2"), "speaking");
+  assert.equal(inferIeltsSkillFromText("Luyện nói Part 2"), "speaking");
+  assert.equal(inferIeltsSkillFromText("Ôn từ vựng"), "vocab");
 });
 
 test("IELTS focus marking uses recorded duration, tag and logical session end day", async () => {
@@ -271,6 +278,13 @@ test("IELTS history, snapshots, settings and legacy backups retain the correct f
     entry.metricTitle, entry.dateKey, entry.timestamp, entry.navTab, entry.navSubTab], [
     "daily", "Học IELTS", "sky", "IELTS · Reading, Writing", "Cambridge", "2 kỹ năng",
     "Kỹ năng", day, state.dailyLogs[day].ielts.loggedAt, "train", "ielts",
+  ]);
+  assert.equal(entry.noteText, "Cambridge");
+  assert.deepEqual(entry.notes, [{ label: "Ghi chú buổi học", text: "Cambridge" }]);
+  assert.deepEqual(entry.metaItems, [
+    { label: "Kỹ năng đã ôn", value: "Reading, Writing" },
+    { label: "Nguồn ghi nhận", value: "Thủ công" },
+    { label: "Ghi nhận lúc", value: entry.timeLabel },
   ]);
   assert.deepEqual(buildDailySnapshots(state, entries).find((item) => item.dateKey === day).ielts, state.dailyLogs[day].ielts);
   const restored = parseBackup(JSON.stringify(state), day);
@@ -1801,6 +1815,78 @@ test("SePay sync ignores zero accumulated balances when bank reports all zeros",
     { id: "203", amount_out: "800000.00", accumulated: "0.00", transaction_date: "2026-11-30 14:00:00" },
   ]);
   assert.deepEqual(s.read().walletBalances, { cash: 50000, bank: 0 });
+});
+
+test("SePay sync preserves existing bank balance on initial history import when requested", async () => {
+  const withPositiveAccumulated = scenario(at(30, 18));
+  await withPositiveAccumulated.run("setWalletBalances", { cash: 10000, bank: 43000 });
+  await withPositiveAccumulated.run(
+    "syncBankTransactions",
+    {
+      transactions: [
+        {
+          id: "hist-1",
+          amount_out: "20000.00",
+          accumulated: "500000.00",
+          transaction_date: "2026-11-29 10:00:00",
+          transaction_content: "An sang",
+        },
+        {
+          id: "hist-2",
+          amount_in: "100000.00",
+          accumulated: "600000.00",
+          transaction_date: "2026-11-29 18:00:00",
+          transaction_content: "Hoan tien",
+        },
+      ],
+    },
+    { preserveBankBalance: true },
+  );
+  assert.deepEqual(withPositiveAccumulated.read().walletBalances, { cash: 10000, bank: 43000 });
+  assert.equal(withPositiveAccumulated.read().transactions.length, 2);
+  assert.deepEqual(withPositiveAccumulated.read().syncedBankTxIds, ["hist-1", "hist-2"]);
+
+  const s = scenario(at(30, 18));
+  await s.run("setWalletBalances", { cash: 10000, bank: 43000 });
+  const initialHistory = {
+    transactions: [
+      {
+        id: "hist-1",
+        amount_out: "20000.00",
+        accumulated: "0.00",
+        transaction_date: "2026-11-29 10:00:00",
+        transaction_content: "An sang",
+      },
+      {
+        id: "hist-2",
+        amount_in: "100000.00",
+        accumulated: "0.00",
+        transaction_date: "2026-11-29 18:00:00",
+        transaction_content: "Hoan tien",
+      },
+    ],
+  };
+
+  await s.run("syncBankTransactions", initialHistory, { preserveBankBalance: true });
+  assert.deepEqual(s.read().walletBalances, { cash: 10000, bank: 43000 });
+  assert.equal(s.read().transactions.length, 2);
+  assert.deepEqual(s.read().syncedBankTxIds, ["hist-1", "hist-2"]);
+
+  // Next normal sync skips hist-1/hist-2 and applies delta only for new transactions.
+  await s.run("syncBankTransactions", {
+    transactions: [
+      ...initialHistory.transactions,
+      {
+        id: "new-3",
+        amount_out: "15000.00",
+        accumulated: "0.00",
+        transaction_date: "2026-11-30 09:00:00",
+        transaction_content: "Gui xe",
+      },
+    ],
+  });
+  assert.deepEqual(s.read().walletBalances, { cash: 10000, bank: 28000 });
+  assert.equal(s.read().transactions.length, 3);
 });
 
 test("SePay sync imports each external ID once and reconciles the latest balance on repeat", async () => {

@@ -397,7 +397,7 @@ function TodayPlansCard({
 
   return (
     <section
-      className="rounded-3xl border border-zinc-200 bg-white p-4 text-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+      className="rounded-3xl border border-zinc-200 bg-white p-4 text-zinc-900 shadow-sm dark:border-white/10 dark:bg-[#141418] dark:text-zinc-100"
       aria-labelledby="today-plans-heading"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -638,8 +638,11 @@ export default function MorningDashboard({
 }) {
   const [now, setNow] = useState(() => new Date());
   const [checkingIn, setCheckingIn] = useState(false);
-  const [energyOpen, setEnergyOpen] = useState(false);
-  const [ieltsOpen, setIeltsOpen] = useState(false);
+  const [activePanel, setActivePanel] = useState(null);
+  const energyOpen = activePanel === "energy";
+  const ieltsOpen = activePanel === "ielts";
+  const toggleQuickPanel = (panel) =>
+    setActivePanel((current) => (current === panel ? null : panel));
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
   const weather = useWeather(now);
@@ -707,7 +710,9 @@ export default function MorningDashboard({
   );
 
   const quickActionClass =
-    "flex min-h-12 min-[420px]:min-h-11 flex-col items-center justify-center gap-1 rounded-2xl border px-1.5 py-1.5 text-[11px] font-bold leading-tight transition-colors min-[420px]:flex-row min-[420px]:gap-1.5 min-[420px]:text-xs";
+    "flex min-h-12 min-[420px]:min-h-11 flex-col items-center justify-center gap-1 rounded-2xl border px-1.5 py-1.5 text-[11px] font-bold leading-tight shadow-sm transition-all active:scale-[0.98] min-[420px]:flex-row min-[420px]:gap-1.5 min-[420px]:text-xs";
+  const quickActionSurfaceClass =
+    "border-zinc-200 bg-white text-zinc-800 dark:border-white/10 dark:bg-[#141418] dark:text-zinc-100";
   const savedEnergy = todayLog?.reflection?.energy;
   const todayIelts = todayLog?.ielts ?? null;
   const ieltsSkillCount = todayIelts?.skills?.length ?? 0;
@@ -725,7 +730,7 @@ export default function MorningDashboard({
   return (
     <>
       <section
-        className="overflow-hidden rounded-3xl border border-blue-200 bg-gradient-to-br from-[#e9f1ff] via-[#eff4ff] to-[#f2ecff] px-4 py-3 text-zinc-900 shadow-lg min-[400px]:py-3.5 dark:border-blue-400/25 dark:from-[#18243b] dark:via-[#171c2b] dark:to-[#1e192c] dark:text-[#FAFAFA]"
+        className="overflow-hidden rounded-3xl border border-indigo-200/80 bg-gradient-to-br from-[#eef0ff] via-[#f4f3ff] to-[#ebf7ff] px-4 py-3 text-zinc-900 shadow-sm min-[400px]:py-3.5 dark:border-violet-400/20 dark:from-[#1b1a2e] dark:via-[#161826] dark:to-[#131e2b] dark:text-[#FAFAFA]"
         aria-labelledby="greeting-name"
       >
         <div className="flex items-start justify-between gap-3">
@@ -783,7 +788,7 @@ export default function MorningDashboard({
                 type="button"
                 aria-expanded={energyOpen}
                 aria-controls="home-energy-panel"
-                onClick={() => setEnergyOpen((prev) => !prev)}
+                onClick={() => toggleQuickPanel("energy")}
                 className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-blue-300/60 bg-white/80 px-2.5 py-1 text-xs font-semibold text-blue-900 transition-colors hover:bg-white dark:border-blue-300/20 dark:bg-zinc-950/45 dark:text-blue-100 dark:hover:bg-zinc-950/70"
               >
                 <Zap
@@ -802,7 +807,7 @@ export default function MorningDashboard({
                 type="button"
                 aria-expanded={ieltsOpen}
                 aria-controls="home-ielts-panel"
-                onClick={() => setIeltsOpen((prev) => !prev)}
+                onClick={() => toggleQuickPanel("ielts")}
                 className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors ${
                   todayIelts
                     ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:border-emerald-400/40 dark:bg-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-500/30"
@@ -839,7 +844,7 @@ export default function MorningDashboard({
             onSave={onSaveIeltsLog}
             onDelete={onDeleteIeltsLog}
             onOpenIelts={onOpenIelts}
-            onDone={() => setIeltsOpen(false)}
+            onDone={() => setActivePanel((current) => (current === "ielts" ? null : current))}
           />
         )}
       </section>
@@ -854,7 +859,7 @@ export default function MorningDashboard({
           className={`${quickActionClass} ${
             sleepingSince
               ? "border-amber-500/50 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:border-amber-400/40 dark:text-amber-200"
-              : "border-zinc-200 bg-white text-zinc-800 hover:border-indigo-400 dark:border-[#27272A] dark:bg-[#18181B] dark:text-zinc-100"
+              : `${quickActionSurfaceClass} hover:border-indigo-400`
           }`}
         >
           {sleepingSince ? (
@@ -876,7 +881,7 @@ export default function MorningDashboard({
         <button
           type="button"
           onClick={() => setIsTxModalOpen(true)}
-          className={`${quickActionClass} border-zinc-200 bg-white text-zinc-800 hover:border-emerald-400 dark:border-[#27272A] dark:bg-[#18181B] dark:text-zinc-100`}
+          className={`${quickActionClass} ${quickActionSurfaceClass} hover:border-emerald-400`}
         >
           <Plus
             className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-300"
@@ -890,7 +895,7 @@ export default function MorningDashboard({
         <button
           type="button"
           onClick={() => setIsPlanModalOpen(true)}
-          className={`${quickActionClass} border-zinc-200 bg-white text-zinc-800 hover:border-sky-400 dark:border-[#27272A] dark:bg-[#18181B] dark:text-zinc-100`}
+          className={`${quickActionClass} ${quickActionSurfaceClass} hover:border-sky-400`}
         >
           <CalendarPlus
             className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-300"
@@ -904,7 +909,7 @@ export default function MorningDashboard({
         <button
           type="button"
           onClick={() => onOpenTrain?.()}
-          className={`${quickActionClass} border-zinc-200 bg-white text-zinc-800 hover:border-violet-400 dark:border-[#27272A] dark:bg-[#18181B] dark:text-zinc-100`}
+          className={`${quickActionClass} ${quickActionSurfaceClass} hover:border-violet-400`}
         >
           <Timer
             className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-300"

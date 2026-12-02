@@ -2,6 +2,9 @@ import { Bell, Search, Settings } from "lucide-react";
 import MorningDashboard from "./MorningDashboard.jsx";
 import ThemeSwitch from "./ThemeSwitch.jsx";
 
+const headerIconBtnClass =
+  "flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white/90 text-zinc-600 shadow-sm transition-colors hover:text-zinc-900 active:scale-95 dark:border-white/10 dark:bg-[#141418] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]";
+
 export default function HomeTab({
   profile,
   todayKey,
@@ -37,7 +40,7 @@ export default function HomeTab({
   onOpenSearch,
 }) {
   return (
-    <div className="space-y-2.5 px-4 pb-6 pt-3">
+    <div className="space-y-3 px-4 pb-6 pt-3">
       <header className="flex items-center justify-between gap-3">
         <p className="font-extrabold tracking-tight text-zinc-900 dark:text-zinc-100">
           LifeOS
@@ -48,7 +51,7 @@ export default function HomeTab({
             type="button"
             onClick={onOpenSearch}
             aria-label="Tìm kiếm nhanh"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition-colors hover:text-zinc-900 active:scale-95 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
+            className={headerIconBtnClass}
           >
             <Search className="h-4 w-4" />
           </button>
@@ -56,7 +59,7 @@ export default function HomeTab({
             type="button"
             onClick={onOpenNotifications}
             aria-label="Thông báo nhắc nhở"
-            className="relative flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition-colors hover:text-zinc-900 active:scale-95 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
+            className={`relative ${headerIconBtnClass}`}
           >
             <Bell className="h-4 w-4" />
             {notificationsActive && (
@@ -71,7 +74,7 @@ export default function HomeTab({
             type="button"
             onClick={onOpenSettings}
             aria-label="Mở cài đặt"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-zinc-200 bg-white text-zinc-600 transition-colors hover:text-zinc-900 active:scale-95 dark:border-[#27272A] dark:bg-[#18181B] dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA]"
+            className={headerIconBtnClass}
           >
             <Settings className="h-4 w-4" />
           </button>

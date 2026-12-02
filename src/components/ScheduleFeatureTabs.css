@@ -1,25 +1,25 @@
 .u213 {
-  --ux-surface: #fff;
-  --ux-surface-2: #f5f3ef;
+  --ux-surface: var(--life-surface);
+  --ux-surface-2: var(--life-surface-2);
   --ux-ink: var(--life-ink);
-  --ux-muted: #57535f;
-  --ux-line: rgb(22 21 27 / 9%);
-  --ux-line-2: rgb(22 21 27 / 17%);
+  --ux-muted: var(--life-muted);
+  --ux-line: var(--life-border);
+  --ux-line-2: rgb(24 24 27 / 14%);
   --ux-accent: var(--life-progress-fill);
-  --ux-accent-soft: rgb(106 87 242 / 12%);
+  --ux-accent-soft: rgb(99 91 255 / 10%);
   --ux-accent-ink: #fff;
   --ux-mint: #08765b;
   --ux-danger: #b91f49;
   --ux-study: #205f9d;
-  --ux-shadow-strong: rgb(40 30 80 / 30%);
+  --ux-shadow-strong: rgb(24 24 40 / 10%);
   --ux-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   width: 100%;
   max-width: 100%;
   gap: 14px;
-  padding: 20px 18px 18px;
-  border-radius: 30px;
+  padding: 18px 14px 16px;
+  border-radius: 26px;
   background:
     radial-gradient(
       80% 170px at 50% 0%,
@@ -29,23 +29,23 @@
     var(--ux-surface);
   box-shadow:
     0 0 0 1px var(--ux-line),
-    0 30px 60px -36px var(--ux-shadow-strong);
+    0 14px 32px -20px var(--ux-shadow-strong);
   color: var(--ux-ink);
   color-scheme: light;
 }
 
 :where(.dark, [data-theme="dark"]) .u213:where(:not([data-theme="light"] *)) {
-  --ux-surface: #18181b;
-  --ux-surface-2: #27272a;
-  --ux-muted: #a1a1aa;
-  --ux-line: rgb(255 255 255 / 8%);
-  --ux-line-2: rgb(255 255 255 / 16%);
-  --ux-accent-soft: rgb(183 164 255 / 15%);
+  --ux-surface: var(--life-surface);
+  --ux-surface-2: var(--life-surface-2);
+  --ux-muted: var(--life-muted);
+  --ux-line: var(--life-border);
+  --ux-line-2: rgb(255 255 255 / 14%);
+  --ux-accent-soft: rgb(167 139 250 / 13%);
   --ux-accent-ink: #18181b;
   --ux-mint: #7ee8c0;
   --ux-danger: #ff7d8c;
   --ux-study: #93c5fd;
-  --ux-shadow-strong: rgb(0 0 0 / 72%);
+  --ux-shadow-strong: rgb(0 0 0 / 55%);
   color-scheme: dark;
 }
 
@@ -96,9 +96,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
-  padding: 7px 3px 10px;
+  padding: 7px 2px 10px;
   border-radius: 12px;
   color: var(--ux-muted);
   font-size: 11px;
@@ -127,8 +127,8 @@
 
 .u213 .u213-track {
   position: absolute;
-  inset: auto 12px 4px;
-  height: 3px;
+  inset: auto 8px 4px;
+  height: 2.5px;
   border-radius: 2px;
   background: var(--ux-line);
   overflow: hidden;
@@ -155,7 +155,7 @@
   background: var(--ux-surface);
   box-shadow:
     0 0 0 1px var(--ux-line),
-    0 18px 36px -24px var(--ux-shadow-strong);
+    0 8px 20px -16px var(--ux-shadow-strong);
 }
 
 .u213 .u213-panel {
@@ -362,6 +362,16 @@
 @keyframes u213-bar-grow {
   from {
     transform: scaleY(0);
+  }
+}
+
+@media (max-width: 390px) {
+  .u213 .u213-tabs {
+    gap: 3px;
+  }
+  .u213 .u213-tabs button {
+    font-size: 10px;
+    letter-spacing: -0.01em;
   }
 }
 

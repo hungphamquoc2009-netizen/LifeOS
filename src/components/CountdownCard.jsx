@@ -58,7 +58,7 @@ function CountdownEditor({ items, today, onSave, onPin, onDelete, onClose }) {
 
   return (
     <Modal label="Quản lý cột mốc" onClose={onClose}>
-      <div className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-200 bg-white p-4 pb-6 text-zinc-900 sm:rounded-3xl dark:border-[#27272A] dark:bg-[#18181B] dark:text-zinc-100">
+      <div className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-200 bg-white p-4 pb-6 text-zinc-900 shadow-sm sm:rounded-3xl dark:border-white/10 dark:bg-[#141418] dark:text-zinc-100">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-bold">Quản lý cột mốc</h2>
           <button
@@ -233,7 +233,7 @@ export default function CountdownCard({
 
   return (
     <section
-      className="rounded-3xl border border-zinc-200 bg-white p-3.5 dark:border-[#27272A] dark:bg-[#18181B]"
+      className="rounded-3xl border border-zinc-200 bg-white p-3.5 shadow-sm dark:border-white/10 dark:bg-[#141418]"
       aria-labelledby="countdown-heading"
     >
       <div className="flex items-center justify-between gap-2">

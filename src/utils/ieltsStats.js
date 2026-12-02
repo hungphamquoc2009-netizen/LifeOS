@@ -11,13 +11,26 @@ export const IELTS_SKILLS = [
 
 export const IELTS_SKILL_IDS = IELTS_SKILLS.map((skill) => skill.id);
 
+const SKILL_KEYWORD_PATTERNS = [
+  ["listening", "listening|nghe"],
+  ["reading", "reading|doc|đọc"],
+  ["writing", String.raw`writing|task\s+[12]|viet|viết`],
+  ["speaking", "speaking|noi|nói"],
+  ["vocab", "vocab|tu vung|từ vựng"],
+];
+
 export function inferIeltsSkillFromText(text) {
   const words = String(text ?? "").toLowerCase().normalize("NFC");
-  if (/listening|nghe/.test(words)) return "listening";
-  if (/reading|doc|đọc/.test(words)) return "reading";
-  if (/writing|task\s+[12]|viet|viết/.test(words)) return "writing";
-  if (/speaking|noi|nói/.test(words)) return "speaking";
-  if (/vocab|tu vung|từ vựng/.test(words)) return "vocab";
+  for (const [id, keywords] of SKILL_KEYWORD_PATTERNS) {
+    if (
+      new RegExp(
+        String.raw`(?<![\p{L}\p{N}])(?:${keywords})(?![\p{L}\p{N}])`,
+        "u",
+      ).test(words)
+    ) {
+      return id;
+    }
+  }
   return null;
 }
 

@@ -758,9 +758,10 @@ const handlers = {
     walletBalances[from] -= amount;
     feedback(ctx, "Đã chuyển tiền giữa hai ví.", "success");
   },
-  syncBankTransactions(ctx, rawPayload) {
+  syncBankTransactions(ctx, rawPayload, options = {}) {
     if (!Array.isArray(rawPayload?.transactions ?? rawPayload))
       return warn(ctx, "Dữ liệu SePay trả về không hợp lệ.");
+    const preserveBankBalance = options?.preserveBankBalance === true;
     const incoming = normalizeSePayPayload(rawPayload, ctx.calendarDate);
     const { transactions, syncedBankTxIds, deletedBankTxIds, walletBalances } = ctx.state;
     // Transaction IDs and deletion records survive eviction from the recent ID list.
@@ -775,7 +776,10 @@ const handlers = {
     const nextBalances = { ...walletBalances };
     for (const { externalId, type, amount, title, category, dateKey } of incoming) {
       if (seen.has(externalId)) continue;
-      if (!applyBalanceDelta(nextBalances, "bank", type, amount))
+      if (
+        !preserveBankBalance &&
+        !applyBalanceDelta(nextBalances, "bank", type, amount)
+      )
         return warn(ctx, "Số dư ví vượt giới hạn.");
       newTransactions.push({
         id: SEPAY_TRANSACTION_PREFIX + externalId,
@@ -790,11 +794,13 @@ const handlers = {
       newExternalIds.push(externalId);
       seen.add(externalId);
     }
-    const latest = incoming.at(-1);
-    if (latest && latest.accumulatedBalance !== null)
-      nextBalances.bank = latest.accumulatedBalance;
+    if (!preserveBankBalance) {
+      const latest = incoming.at(-1);
+      if (latest && latest.accumulatedBalance !== null)
+        nextBalances.bank = latest.accumulatedBalance;
+      ctx.state.walletBalances = nextBalances;
+    }
 
-    ctx.state.walletBalances = nextBalances;
     ctx.state.transactions = transactions.concat(newTransactions);
     ctx.state.syncedBankTxIds = syncedBankTxIds.concat(newExternalIds).slice(-MAX_RECENT_BANK_TX_IDS);
     ctx.state.lastBankSyncAt = ctx.iso;
